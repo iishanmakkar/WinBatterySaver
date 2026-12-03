@@ -151,7 +151,9 @@ public class PowerPlanService {
             if (list == null) return null;
             for (String line : list.split("\n")) {
                 String lower = line.toLowerCase(java.util.Locale.ROOT);
-                if (lower.contains("saver") || lower.contains("eco")) {
+                // Locale-independent: a line naming the built-in saver GUID counts regardless of localized name.
+                boolean guidMatch = lower.contains(POWER_SAVER_DEFAULT);
+                if (guidMatch || lower.contains("saver") || lower.contains("eco")) {
                     Matcher m = Pattern.compile("([0-9a-fA-F-]{36})").matcher(line);
                     if (m.find()) return m.group(1);
                 }
