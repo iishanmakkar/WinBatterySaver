@@ -19,6 +19,7 @@ public class PowerPlanService {
     // cache it so the poller doesn't spawn a process every 5s.
     private static final long LIST_CACHE_MS = 5 * 60 * 1000L;
     private volatile String listCache;
+    private volatile long lastSetActiveErrMs = 0;
     private volatile long listCacheAt = 0;
 
     /** Standard GUID format; rejects anything else before handing it to powercfg. */
@@ -32,7 +33,8 @@ public class PowerPlanService {
         }
         int exit = run("powercfg", "/setactive", guid.trim());
         if (exit != 0) {
-            System.err.println("powercfg /setactive " + guid + " exit code " + exit);
+            long now=System.currentTimeMillis();
+            if (now - lastSetActiveErrMs > 60_000) { System.err.println("powercfg /setactive " + guid + " exit code " + exit); lastSetActiveErrMs=now; }
         }
     }
 
