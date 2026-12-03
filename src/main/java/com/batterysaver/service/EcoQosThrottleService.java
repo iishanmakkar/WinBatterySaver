@@ -243,6 +243,12 @@ public class EcoQosThrottleService {
                         priorStates.put(pid, prior.copy());
                     }
                 } catch (Throwable ignored) {}
+                // Top-class: EcoQoS execution-speed + stop honoring timer-resolution requests.
+                // Falls back to execution-speed only where unsupported; restoration uses the snapshot.
+                PowerThrottlingState timer = PowerThrottlingState.throttleOnWithTimerResolution();
+                if (kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, timer, timer.size())) {
+                    return true;
+                }
                 PowerThrottlingState onState = PowerThrottlingState.throttleOn();
                 return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, onState, onState.size());
             } else {

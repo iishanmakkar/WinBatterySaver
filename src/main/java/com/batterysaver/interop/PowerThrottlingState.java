@@ -11,6 +11,8 @@ import com.sun.jna.Structure.FieldOrder;
 public class PowerThrottlingState extends Structure {
     public static final int PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1;
     public static final int PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1;
+    public static final int PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4; // (SDK; Win11; no-op if unsupported)
+    public static final int PROCESS_POWER_THROTTLING_VALID_FLAGS = 0x5;
 
     public int Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
     public int ControlMask;
@@ -27,6 +29,15 @@ public class PowerThrottlingState extends Structure {
         PowerThrottlingState s = new PowerThrottlingState();
         s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
         s.StateMask = 0; // explicitly force NOT-throttled (HighQoS); caller prefers reset()/restore
+        return s;
+    }
+
+    /** EcoQoS + stop honoring timer-resolution requests (documented Win11 feature; caller should fall back). */
+    public static PowerThrottlingState throttleOnWithTimerResolution() {
+        PowerThrottlingState s = new PowerThrottlingState();
+        int m = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+        s.ControlMask = m;
+        s.StateMask = m;
         return s;
     }
 
