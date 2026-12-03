@@ -135,8 +135,10 @@ public final class SafetyPolicy {
         // Never throttle our own exe (covers sibling instances/dev runs).
         if (!ctx.selfExeName().isEmpty() && name.equals(ctx.selfExeName())) return false;
 
-        // Session-0 / services when known -> never throttle.
-        if (p.sessionKnown() && p.sessionId() == 0) return false;
+        // F-7: require a KNOWN interactive session; never throttle session-0/services
+        // or another session. Unknown session -> don't throttle (fail-safe).
+        if (!p.sessionKnown()) return false;
+        if (p.sessionId() == 0) return false;
 
         // Foreground process + exe-name siblings + whole tree -> never throttle.
         if (pid == ctx.foregroundPid()) return false;

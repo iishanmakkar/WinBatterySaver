@@ -166,7 +166,7 @@ public class EcoQosThrottleService {
 
                     // Only throttle processes in OUR interactive session (never session-0
                     // services or another user's session).
-                    boolean sameSession = !sessionKnown || selfSession < 0 || sessionId == selfSession;
+                    boolean sameSession = sessionKnown && (selfSession < 0 || sessionId == selfSession);
 
                     boolean shouldThrottle = nameKnown
                             && pid != SYSTEM_PROCESS_IDLE && pid != SYSTEM_PROCESS_SYSTEM
@@ -204,6 +204,7 @@ public class EcoQosThrottleService {
 
             // Prune dead pids (PID-reuse safety).
             currentlyThrottledPids.removeIf(pid -> !ProcessHandle.of(pid).isPresent());
+            priorStates.keySet().removeIf(pid -> !ProcessHandle.of(pid).isPresent());
 
             // Lost the race with stop(): restore anything added after the clear.
             if (!enabled) restoreAll();
@@ -242,8 +243,8 @@ public class EcoQosThrottleService {
                         priorStates.put(pid, prior.copy());
                     }
                 } catch (Throwable ignored) {}
-                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling,
-                        PowerThrottlingState.throttleOn(), PowerThrottlingState.throttleOn().size());
+                PowerThrottlingState onState = PowerThrottlingState.throttleOn();
+                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, onState, onState.size());
             } else {
                 PowerThrottlingState restore = priorStates.remove(pid);
                 if (restore == null) restore = PowerThrottlingState.reset(); // ControlMask=0: system-managed
@@ -252,6 +253,8 @@ public class EcoQosThrottleService {
         } catch (Throwable t) {
             return false;
         } finally {
+            // F-4: always drop our saved record for off-restores; never leak it onto a reused PID.
+            if (!on) { try { priorStates.remove(pid); } catch (Throwable ignored) {} }
             if (h != null && !WinBase.INVALID_HANDLE_VALUE.equals(h)) {
                 try { kernel32.CloseHandle(h); } catch (Throwable ignored) {}
             }

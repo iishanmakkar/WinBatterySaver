@@ -39,6 +39,8 @@ public class Main extends Application {
     private TrayManager trayManager;
     private WindowCoordinator windowCoordinator;
 
+    private static volatile PowerSaverModeService instancePowerSaver;
+
     private ScheduledExecutorService focusPoller;
     private ScheduledExecutorService historyPoller;
 
@@ -61,6 +63,7 @@ public class Main extends Application {
         // Services
         batteryService = new BatteryStatusService();
         powerSaver = new PowerSaverModeService();
+        instancePowerSaver = powerSaver;
 
         if (cfg.idleDimmingEnabled) {
             try {
@@ -394,6 +397,9 @@ public class Main extends Application {
         try { if (ecoQosThrottleService != null) ecoQosThrottleService.stop(); } catch (Exception ignored) {}
         try { if (hotkeyService != null) hotkeyService.unregister(); } catch (Exception ignored) {}
         try { if (idleService != null) idleService.stop(); } catch (Exception ignored) {}
+        // Restore OS state WE changed: Power Saver scheme + brightness + idle dim.
+        // Nothing we did to the system outlives us; user's originals are restored.
+        try { if (powerSaver != null) powerSaver.disable(); } catch (Exception ignored) {}
         try { if (batteryService != null) batteryService.stop(); } catch (Exception ignored) {}
         try { ProcessUsageService.stopSampling(); } catch (Exception ignored) {}
         if (historyPoller != null) historyPoller.shutdownNow();
@@ -408,6 +414,10 @@ public class Main extends Application {
     public static void main(String[] args) {
         // Preview / screenshot harness: render real UI with sample data, change nothing.
         if (ScreenshotMode.requested(args)) { ScreenshotMode.launch(args); return; }
+        // Last-ditch: on JVM shutdown, restore anything we changed on the OS.
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { if (Main.instancePowerSaver != null) Main.instancePowerSaver.disable(); } catch (Throwable ignored) {}
+        }, "wbs-restore-shutdown"));
         boolean ok = SingleInstanceGuard.acquire();
         if (!ok) {
             SingleInstanceGuard.signalFocus();

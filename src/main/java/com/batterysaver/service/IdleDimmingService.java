@@ -35,14 +35,14 @@ public class IdleDimmingService {
                               int dimToPercent,
                               int restoreToPercent) {
         this.brightnessService = brightnessService;
-        this.idleThresholdMs = (long) idleMinutes * 60_000L;
+        this.idleThresholdMs = Math.max(60_000L, (long) idleMinutes * 60_000L);
         this.dimToPercent = dimToPercent;
         this.restoreToPercent = restoreToPercent;
     }
 
     /** Live-update the idle threshold (minutes) and dim level from Settings. */
     public void updateSettings(int idleMinutes, int dimToPercent) {
-        this.idleThresholdMs = (long) idleMinutes * 60_000L;
+        this.idleThresholdMs = Math.max(60_000L, (long) idleMinutes * 60_000L);
         this.dimToPercent = dimToPercent;
     }
 

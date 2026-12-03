@@ -28,6 +28,8 @@ public class StartupService {
         if (exePath == null || exePath.isBlank()) {
             throw new IllegalArgumentException("exePath must not be blank");
         }
+        // Reject quote injection into the Run entry.
+        if (exePath.contains("\"")) throw new IllegalArgumentException("exePath must not contain a quote");
         // Quote path and add --minimized so Main starts to tray without flashing window
         String cmd = "\"" + exePath + "\" --minimized";
         Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE, cmd);

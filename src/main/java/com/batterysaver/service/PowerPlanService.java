@@ -21,9 +21,16 @@ public class PowerPlanService {
     private volatile String listCache;
     private volatile long listCacheAt = 0;
 
+    /** Standard GUID format; rejects anything else before handing it to powercfg. */
+    private static final Pattern GUID_RE = Pattern.compile("[0-9a-fA-F-]{36}");
+
     public void setActivePlan(String guid) throws Exception {
         if (guid == null || guid.isBlank()) return;
-        int exit = run("powercfg", "/setactive", guid);
+        if (!GUID_RE.matcher(guid.trim()).matches()) { // no injection / no bogus scheme
+            System.err.println("setActivePlan rejected non-GUID: " + guid);
+            return;
+        }
+        int exit = run("powercfg", "/setactive", guid.trim());
         if (exit != 0) {
             System.err.println("powercfg /setactive " + guid + " exit code " + exit);
         }
