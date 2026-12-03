@@ -41,8 +41,9 @@ public class PowerPlanService {
     /** @return true when the activation actually took effect (verified via PowerGetActiveScheme). */
     public boolean activatePlanVerified(String guid) {
         if (guid == null || guid.isBlank()) return false;
+        if (!GUID_RE.matcher(guid.trim()).matches()) return false; // no injection / no bogus scheme
         try {
-            int exit = run("powercfg", "/setactive", guid);
+            int exit = run("powercfg", "/setactive", guid.trim());
             if (exit != 0) {
                 System.err.println("powercfg /setactive " + guid + " exit code " + exit);
             }
