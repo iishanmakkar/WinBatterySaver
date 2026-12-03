@@ -32,7 +32,6 @@ public class Main extends Application {
     private final ChargeLimitReminder chargeReminder = new ChargeLimitReminder();
     private final BatteryHistoryService historyService = new BatteryHistoryService();
     private final BatteryHealthService healthService = new BatteryHealthService();
-    private EcoService ecoService;
     private EcoQosThrottleService ecoQosThrottleService;
 
     private MainViewModel viewModel;
@@ -75,19 +74,15 @@ public class Main extends Application {
 
         ModernStandbyService msService = new ModernStandbyService();
 
-        // EcoService - EnergyStarX-like but improved for any laptop, low overhead
-        ecoService = new EcoService();
-        try { ecoService.initialize(); } catch (Exception e) { System.err.println("Eco init failed: " + e.getMessage()); }
-
-        // EcoQoS Background Throttling (Efficiency Mode) - Windows EcoQoS, same mechanism as Task Manager green leaf.
-        // NOT started here: the vm-poller auto-starts it on its first tick (immediate) when
-        // the SAVED setting allows it and we're on battery / Power Saver - so a user who
-        // disabled EcoQoS in Settings never gets throttling after a restart.
+        // Single consolidated EcoQoS engine (Efficiency Mode). NOT started here: the
+        // vm-poller auto-starts it on its first tick (immediate) when the SAVED setting
+        // allows it and we're on battery / Power Saver - a user who disabled EcoQoS in
+        // Settings never gets throttling after a restart. Gaming-safe + kernel-safe by
+        // construction (see EcoQosThrottleService + SafetyPolicy).
         ecoQosThrottleService = new EcoQosThrottleService();
         ecoQosThrottleService.setUserWhitelist(cfg.ecoQosWhitelistStr);
 
-// ViewModel - now with EcoService and EcoQosThrottleService for real-time throttling
-        viewModel = new MainViewModel(cfg, historyService, healthService, powerSaver, msService, ecoService, ecoQosThrottleService);
+        viewModel = new MainViewModel(cfg, historyService, healthService, powerSaver, msService, ecoQosThrottleService);
 
         // Window coordinator - single owner for visibility + positioning
         windowCoordinator = new WindowCoordinator();
@@ -397,7 +392,6 @@ public class Main extends Application {
     private void shutdownServices() {
         try { if (viewModel != null) viewModel.stop(); } catch (Exception ignored) {}
         try { if (ecoQosThrottleService != null) ecoQosThrottleService.stop(); } catch (Exception ignored) {}
-        try { if (ecoService != null) ecoService.shutdown(); } catch (Exception ignored) {}
         try { if (hotkeyService != null) hotkeyService.unregister(); } catch (Exception ignored) {}
         try { if (idleService != null) idleService.stop(); } catch (Exception ignored) {}
         try { if (batteryService != null) batteryService.stop(); } catch (Exception ignored) {}
@@ -412,6 +406,8 @@ public class Main extends Application {
     }
 
     public static void main(String[] args) {
+        // Preview / screenshot harness: render real UI with sample data, change nothing.
+        if (ScreenshotMode.requested(args)) { ScreenshotMode.launch(args); return; }
         boolean ok = SingleInstanceGuard.acquire();
         if (!ok) {
             SingleInstanceGuard.signalFocus();

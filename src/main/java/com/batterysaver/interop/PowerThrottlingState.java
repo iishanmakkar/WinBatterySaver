@@ -26,7 +26,24 @@ public class PowerThrottlingState extends Structure {
     public static PowerThrottlingState throttleOff() {
         PowerThrottlingState s = new PowerThrottlingState();
         s.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED;
-        s.StateMask = 0; // explicitly restore normal scheduling
+        s.StateMask = 0; // explicitly force NOT-throttled (HighQoS); caller prefers reset()/restore
+        return s;
+    }
+
+    /** ControlMask=0,StateMask=0: "let system manage all power throttling." Safest restore. */
+    public static PowerThrottlingState reset() {
+        PowerThrottlingState s = new PowerThrottlingState();
+        s.ControlMask = 0;
+        s.StateMask = 0;
+        return s;
+    }
+
+    /** Independent copy (for snapshot/restore). */
+    public PowerThrottlingState copy() {
+        PowerThrottlingState s = new PowerThrottlingState();
+        s.Version = this.Version;
+        s.ControlMask = this.ControlMask;
+        s.StateMask = this.StateMask;
         return s;
     }
 }

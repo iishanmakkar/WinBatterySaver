@@ -124,15 +124,7 @@ public class SmokeTest {
     }
 
     private boolean ecoIsWhitelisted(EcoQosThrottleService eco, String exe) {
-        try {
-            var f = EcoQosThrottleService.class.getDeclaredField("whitelist");
-            f.setAccessible(true);
-            @SuppressWarnings("unchecked")
-            var set = (java.util.Set<String>) f.get(eco);
-            return set.contains(exe);
-        } catch (Exception e) {
-            throw new RuntimeException(e);
-        }
+        return eco.isExcluded(exe);
     }
 
     @Test

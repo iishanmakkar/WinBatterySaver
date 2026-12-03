@@ -23,4 +23,12 @@ public interface Shell32Ext extends StdCallLibrary {
      *         small values are error codes (5 = UAC declined, 2 = file not found)
      */
     long ShellExecute(HWND hwnd, String lpOperation, String lpFile, String lpParameters, String lpDirectory, int nShowCmd);
+
+    /**
+     * shell32!SHQueryUserNotificationState (documented, read-only). Returns
+     * S_OK (0); pNotificationState receives a QUNS_* value
+     * (1 NOT_PRESENT, 2 BUSY, 3 RUNNING_D3D_FULL_SCREEN, 4 PRESENTATION_MODE,
+     * 5 ACCEPTS_NOTIFICATIONS, 6 QUIET_TIME, 7 APP).
+     */
+    int SHQueryUserNotificationState(com.sun.jna.ptr.IntByReference pNotificationState);
 }

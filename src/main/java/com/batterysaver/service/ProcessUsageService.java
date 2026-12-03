@@ -1,16 +1,29 @@
 package com.batterysaver.service;
 
+import com.batterysaver.util.ExeName;
+
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 
 /**
  * Process usage estimated via ProcessHandle CPU duration deltas.
- * Single-sample CPU% is noisy - we sample every 15s, keep a 4-sample ring
- * (60s window), average. Calls via ProcessCpuSampler; static facade for UI.
+ *
+ * - samples every 15s, keeps a 4-sample ring (60s window), averages,
+ * - excludes the app's OWN process (PID + exe name): this tool never reports
+ *   itself as a "drain", so its overhead is honest and it can't be told to
+ *   "close itself",
+ * - excludes idle/System kernel processes,
+ * - can be paused entirely when nothing is displaying the data (tray-only):
+ *   zero scanning cost while the window is hidden,
+ * - CPU% is a normalized share of total capacity (multi-core safe).
  */
 public class ProcessUsageService {
     private static final ProcessCpuSampler sampler = new ProcessCpuSampler();
+
+    /** PIDs/names never surfaced (our own + kernel idle/system). */
+    private static final long SELF_PID = ProcessHandle.current().pid();
+    private static final String SELF_EXE = selfExe();
 
     public static Map<String, Double> getTopCpuProcesses(int max) {
         return sampler.getTopAveraged(max);
@@ -18,13 +31,32 @@ public class ProcessUsageService {
 
     public static void startSampling() { sampler.start(); }
     public static void stopSampling() { sampler.stop(); }
+
+    /** Pause scanning without discarding state (used when the window is hidden). */
+    public static void setSamplingPaused(boolean paused) { sampler.setPaused(paused); }
+    public static boolean isSampling() { return sampler.isRunning(); }
+
     public static String getDisclaimer() {
         return "Estimated impact - Windows does not expose per-app battery draw.";
     }
 
-    /**
-     * Internal sampler: ring buffer per PID, 15s interval, 4 samples = 60s window.
-     */
+    private static String selfExe() {
+        try { return ExeName.extract(ProcessHandle.current().info().command().orElse("")); }
+        catch (Throwable t) { return ""; }
+    }
+
+    /** True for our own process or kernel idle/system entries - never shown. */
+    private static boolean isSelfOrKernel(long pid, String name) {
+        if (pid == SELF_PID) return true;
+        if (pid == 0 || pid == 4) return true;
+        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        // strip path if present
+        n = ExeName.extract(n);
+        if (n.isEmpty()) n = name == null ? "" : name.toLowerCase(Locale.ROOT);
+        if (!SELF_EXE.isEmpty() && n.equals(SELF_EXE)) return true;
+        return n.equals("system idle process") || n.equals("system") || n.equals("idle");
+    }
+
     static class ProcessCpuSampler {
         private static final int INTERVAL_SECONDS = 15;
         private static final int WINDOW = 4;
@@ -33,28 +65,29 @@ public class ProcessUsageService {
             t.setDaemon(true);
             return t;
         });
-        // pid -> deque of last WINDOW cpu% samples
         private final Map<Long, Deque<Double>> ring = new ConcurrentHashMap<>();
         private final Map<Long, Duration> prevCpu = new ConcurrentHashMap<>();
         private final Map<Long, String> names = new ConcurrentHashMap<>();
         private volatile boolean running = false;
+        private volatile boolean paused = false;
 
         void start() {
             if (running) return;
             running = true;
-            // Seed prevCpu
-            snapshot();
+            snapshot(); // seed
             scheduler.scheduleAtFixedRate(this::snapshot, INTERVAL_SECONDS, INTERVAL_SECONDS, TimeUnit.SECONDS);
         }
 
-        void stop() {
-            running = false;
-            scheduler.shutdownNow();
-        }
+        void stop() { running = false; scheduler.shutdownNow(); }
+
+        boolean isRunning() { return running; }
+
+        void setPaused(boolean p) { this.paused = p; }
 
         private void snapshot() {
+            if (!running || paused) return;
             try {
-                int cpus = Runtime.getRuntime().availableProcessors();
+                int cpus = Math.max(1, Runtime.getRuntime().availableProcessors());
                 long intervalMs = INTERVAL_SECONDS * 1000L;
                 Set<Long> alive = ConcurrentHashMap.newKeySet();
                 for (ProcessHandle ph : ProcessHandle.allProcesses().toList()) {
@@ -65,7 +98,6 @@ public class ProcessUsageService {
                     Duration cur = cpuOpt.get();
                     Duration prev = prevCpu.put(pid, cur);
                     String name = ph.info().command().orElse("pid:" + pid);
-                    // Shorten to exe name
                     int slash = Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/'));
                     if (slash >= 0) name = name.substring(slash + 1);
                     names.put(pid, name);
@@ -73,17 +105,14 @@ public class ProcessUsageService {
                     long deltaMs = cur.toMillis() - prev.toMillis();
                     if (deltaMs < 0) deltaMs = 0;
                     double pct = (deltaMs * 100.0) / intervalMs / cpus;
-                    // After normalization pct cannot legitimately exceed 100
                     if (pct > 100.0) pct = 100.0;
                     if (pct < 0) pct = 0;
-                    // Only keep if meaningful
                     Deque<Double> dq = ring.computeIfAbsent(pid, k -> new ArrayDeque<>(WINDOW));
                     synchronized (dq) {
                         dq.addLast(pct);
                         while (dq.size() > WINDOW) dq.removeFirst();
                     }
                 }
-                // Evict dead pids - maps used to grow unbounded over long tray sessions
                 ring.keySet().retainAll(alive);
                 prevCpu.keySet().retainAll(alive);
                 names.keySet().retainAll(alive);
@@ -98,16 +127,14 @@ public class ProcessUsageService {
                 Deque<Double> dq = e.getValue();
                 if (dq.isEmpty()) continue;
                 double avg;
-                synchronized (dq) {
-                    avg = dq.stream().mapToDouble(Double::doubleValue).average().orElse(0);
-                }
-                // Only include if averaged >= 0.0% to avoid dropping low but real CPU users
-                if (avg >= 0.0) averaged.put(e.getKey(), avg);
+                synchronized (dq) { avg = dq.stream().mapToDouble(Double::doubleValue).average().orElse(0); }
+                averaged.put(e.getKey(), avg);
             }
-            // Sort descending, collapse by name (sum if same name appears multiple pids e.g. chrome)
             Map<String, Double> byName = new HashMap<>();
             for (Map.Entry<Long, Double> e : averaged.entrySet()) {
-                String n = names.getOrDefault(e.getKey(), "pid:" + e.getKey());
+                long pid = e.getKey();
+                String n = names.getOrDefault(pid, "pid:" + pid);
+                if (isSelfOrKernel(pid, n)) continue; // never show ourselves / kernel idle
                 byName.merge(n, e.getValue(), Double::sum);
             }
             return byName.entrySet().stream()

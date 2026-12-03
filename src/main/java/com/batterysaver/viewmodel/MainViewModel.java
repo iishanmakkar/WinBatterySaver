@@ -63,7 +63,6 @@ public class MainViewModel {
     private final PowerSaverModeService powerSaverService;
     private final ModernStandbyService modernStandbyService;
     private final PowerPlanService powerPlanService;
-    private final EcoService ecoService;
     private final EcoQosThrottleService ecoQosThrottleService;
 
     private ScheduledExecutorService poller;
@@ -72,8 +71,9 @@ public class MainViewModel {
     private boolean wasAcOnlineKnown = false;
     private boolean wasAcOnline = true;
     private int pollTick = 0;
-    private long lastHealthRefreshMs = 0;
     private int lastPctForDrop = -1;
+    // True when the window is showing; gates UI-only work (process list) and process sampling.
+    private volatile boolean windowVisible = true;
     private long lastDropCheckMs = 0;
     // True when the poller auto-started EcoQoS (vs the user starting it manually).
     // The poller only auto-STOPS what it auto-started - a manual "ON" is authoritative.
@@ -87,21 +87,32 @@ public class MainViewModel {
     private volatile Consumer<String> autoSaverListener;
     // Serializes togglePowerSaver executions (button double-clicks, hotkey + poller).
     private final AtomicBoolean toggleInFlight = new AtomicBoolean(false);
+    // Preview/screenshot mode: no polling, no power reads, no OS changes, sample data.
+    private volatile boolean preview = false;
 
     public MainViewModel(SettingsService.Config cfg,
                          BatteryHistoryService historyService,
                          BatteryHealthService healthService,
                          PowerSaverModeService powerSaverService,
                          ModernStandbyService standbyService,
-                         EcoService ecoService,
                          EcoQosThrottleService ecoQosThrottleService) {
+        this(cfg, historyService, healthService, powerSaverService, standbyService, ecoQosThrottleService, false);
+    }
+
+    private MainViewModel(SettingsService.Config cfg,
+                         BatteryHistoryService historyService,
+                         BatteryHealthService healthService,
+                         PowerSaverModeService powerSaverService,
+                         ModernStandbyService standbyService,
+                         EcoQosThrottleService ecoQosThrottleService,
+                         boolean preview) {
+        this.preview = preview;
         this.config = cfg;
         this.historyService = historyService;
         this.healthService = healthService;
         this.powerSaverService = powerSaverService;
         this.modernStandbyService = standbyService;
         this.powerPlanService = powerSaverService.getPowerPlanService();
-        this.ecoService = ecoService != null ? ecoService : new EcoService();
         this.ecoQosThrottleService = ecoQosThrottleService != null ? ecoQosThrottleService : new EcoQosThrottleService();
         // Runtime EcoQoS master switch starts from the SAVED setting - a user who
         // disabled EcoQoS must not get throttling back after a restart
@@ -109,13 +120,15 @@ public class MainViewModel {
         // Low-battery auto-saver is one-shot per discharge (autoSaverFired starts
         // false on purpose: launching already below the threshold SHOULD engage it -
         // it is a max-runtime safety net, and the 5s poll cadence is grace enough).
-        // Sync to real OS state on start, not cached flag
-        try {
-            String cur = powerPlanService.getActivePlanGuid();
-            boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
-            this.powerSaverOn.set(isSaver);
-        } catch (Exception e) {
-            this.powerSaverOn.set(powerSaverService.isActive());
+        // Sync to real OS state on start, not cached flag (skipped in preview mode)
+        if (!preview) {
+            try {
+                String cur = powerPlanService.getActivePlanGuid();
+                boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
+                this.powerSaverOn.set(isSaver);
+            } catch (Exception e) {
+                this.powerSaverOn.set(powerSaverService.isActive());
+            }
         }
 
         // Standby note one-shot - powercfg spawn can take seconds, keep it off the FX
@@ -127,9 +140,9 @@ public class MainViewModel {
             } catch (Exception ignored) {}
         }, "standby-init");
         standbyInit.setDaemon(true);
-        standbyInit.start();
+        if (!preview) standbyInit.start();
 
-        startPolling();
+        if (!preview) startPolling();
     }
 
     private void startPolling() {
@@ -239,16 +252,10 @@ public class MainViewModel {
                 }
                 final String fSudden = suddenMsg;
 
-                // Periodic health refresh when on battery (every 5 min) for live health
-                long nowMs2 = System.currentTimeMillis();
-                if (!ac && (nowMs2 - lastHealthRefreshMs) > 5*60*1000) {
-                    lastHealthRefreshMs = nowMs2;
-                    // Trigger refresh on background (not FX)
-                    new Thread(() -> {
-                        try { Thread.sleep(500); } catch (InterruptedException ignored) {}
-                        refreshHealth();
-                    }, "health-auto").start();
-                }
+                // NOTE: no periodic battery-health report here. `powercfg /batteryreport`
+                // is expensive (spawns a process + writes/parses a temp HTML file); it
+                // only runs on the Health tab / manual refresh, never while hidden in
+                // tray. Keeps our own power + disk overhead minimal.
 
                 final String fDrain = drain;
                 final String fTime = timeStr;
@@ -295,15 +302,7 @@ public class MainViewModel {
                 }
                 final String fAutoSaverMsg = autoSaverMsg;
                 final boolean fSaver = isSaver;
-                // Eco throttling (EnergyStarX-like, any laptop) - update based on battery + saver
-                try {
-                    if (ecoService != null) {
-                        ecoService.updateThrottleStatus(onBatteryConfirmed, fSaver);
-                    }
-                } catch (Exception e) {
-                    System.err.println("Eco update failed: " + e.getMessage());
-                }
-                // EcoQoS Background Throttling (Efficiency Mode) - auto-managed:
+                // EcoQoS Background Throttling (Efficiency Mode) - auto-managed (single engine):
                 // throttle on battery or when Power Saver is on, but only auto-stop
                 // what we auto-started (a manual "ON" from the user is authoritative
                 // and survives AC transitions until they turn it off).
@@ -349,8 +348,9 @@ public class MainViewModel {
                     }
                 });
 
-                // Processes every other poll (~10s) - deterministic counter, not clock phase
-                if (pollTick % 2 == 0) {
+                // Processes every other poll (~10s), only when a window is actually
+                // showing - never do work for a hidden tray app.
+                if (pollTick % 2 == 0 && windowVisible) {
                     Map<String, Double> top = ProcessUsageService.getTopCpuProcesses(5);
                     Platform.runLater(() -> {
                         processRows.clear();
@@ -467,8 +467,33 @@ public class MainViewModel {
         });
     }
 
+    /** Called by the view when the window is shown/hidden; gates UI-only work.
+     *  When hidden in tray, process sampling pauses (our own overhead drops). */
+    public void setWindowVisible(boolean visible) {
+        this.windowVisible = visible;
+        try { ProcessUsageService.setSamplingPaused(!visible); } catch (Throwable ignored) {}
+    }
+
     public void updateConfig(SettingsService.Config newCfg) {
         this.config = newCfg;
+    }
+
+    /** Preview/screenshot factory: no polling, no power reads, no OS changes. */
+    public static MainViewModel forPreview(SettingsService.Config cfg) {
+        MainViewModel vm = new MainViewModel(
+                cfg != null ? cfg : new SettingsService.Config(),
+                previewHistory(), new BatteryHealthService(), new PowerSaverModeService(),
+                new ModernStandbyService(), new EcoQosThrottleService(), true);
+        vm.ecoQosEnabled.set(false);
+        return vm;
+    }
+
+    private static BatteryHistoryService previewHistory() {
+        try {
+            return new BatteryHistoryService(java.nio.file.Files.createTempDirectory("wbs-preview").resolve("history.csv"));
+        } catch (Exception e) {
+            return new BatteryHistoryService(java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "wbs-preview-history.csv"));
+        }
     }
 
     public void stop() {
@@ -566,3 +591,7 @@ public class MainViewModel {
         return all.stream().filter(e -> e.timestamp().isAfter(cutoff)).toList();
     }
 }
+
+
+
+

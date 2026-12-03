@@ -1,23 +1,30 @@
-/* EcoQosThrottleService.java — Background process throttling via Windows EcoQoS
- * Windows 10 1709+ EcoQoS (Efficiency Mode) — throttles background processes'
- * CPU scheduling via SetProcessInformation with PROCESS_POWER_THROTTLING_EXECUTION_SPEED.
- * Foreground app is NEVER throttled — only background processes the user isn't
- * actively looking at. Same mechanism Task Manager uses for the green leaf icon.
+/* EcoQosThrottleService.java - the SINGLE background-throttling engine.
  *
- * Hardware reality: full benefit needs Intel 10th-gen+ or AMD Ryzen 5000+ or
- * Qualcomm mobile chips, and Windows 11 22H2+. Works on older hardware with
- * reduced effect. Do not oversell in UI copy.
+ * Consolidated (was two engines, EcoService + EcoQosThrottleService, both calling
+ * SetProcessInformation and racing each other). One scheduler, one owned set,
+ * one conservative policy (SafetyPolicy), one shared process scanner.
  *
- * Scan interval of 5s - frequent enough to un-throttle the instant a
- * background app gets focus (no perceptible lag), infrequent enough to
- * not itself waste CPU/battery.
+ * Mechanism: Windows 10 1709+ / Windows 11 EcoQoS (Efficiency Mode) -
+ * SetProcessInformation(h, ProcessPowerThrottling=4, PROCESS_POWER_THROTTLING_STATE,12)
+ * with PROCESS_POWER_THROTTLING_EXECUTION_SPEED. The same documented user-mode
+ * API Task Manager's green leaf uses. NOTHING kernel-mode is touched; no driver;
+ * no process is terminated; no priority class is changed; no memory is trimmed;
+ * no anti-cheat is provoked. We only ever SET execution-speed throttling on
+ * background, safe, non-system processes and RESTORE exactly what we changed.
  *
- * Known limitations documented (don't hide them):
- * - Mouse-related software may lag if not whitelisted
- * - Some taskbar enhancement tools may become unstable when their process is throttled
- *   while a tray icon is hovered — whitelist proactively
- * - Child processes don't auto-un-throttle just because their parent gets focus
- * - System/Session-0 processes silently skipped (OpenProcess fails)
+ * Full benefit needs Intel 10th-gen+ / AMD Ryzen 5000+ / Qualcomm + Windows 11
+ * 22H2+; older hardware sees reduced effect. Nothing here can damage Windows.
+ *
+ * Gaming-safe: when a fullscreen game / exclusive D3D app / presentation / busy
+ * session is active (GamingGuard), NOTHING is throttled and everything we
+ * changed is restored. The foreground app, its exe-name siblings, its process
+ * tree, apps with visible windows, protected/system/anti-cheat/audio processes,
+ * unknown-name processes, session-0, our own process, and user-excluded apps
+ * are NEVER throttled. Unknown / uncertain -> never throttle.
+ *
+ * Self-overhead: ~0 when off; one cheap scan every SCAN_SECONDS when on; no
+ * per-scan allocations beyond the process list; scans re-check state before
+ * every change so a concurrent stop() can never leave something throttled.
  */
 
 package com.batterysaver.service;
@@ -25,73 +32,78 @@ package com.batterysaver.service;
 import com.batterysaver.interop.Kernel32Ext;
 import com.batterysaver.interop.PowerThrottlingState;
 import com.batterysaver.interop.User32Ext;
+import com.batterysaver.util.ExeName;
+import com.batterysaver.util.GamingGuard;
 import com.batterysaver.util.ProcessTree;
 import com.batterysaver.util.VisibleWindows;
+import com.sun.jna.platform.win32.WinBase;
+import com.sun.jna.platform.win32.WinDef;
+import com.sun.jna.platform.win32.WinNT;
+import com.sun.jna.ptr.IntByReference;
 
 import java.util.*;
 import java.util.concurrent.*;
 
 public class EcoQosThrottleService {
+
+    // --- Windows EcoQoS constants (documented) ---
     private static final int PROCESS_SET_INFORMATION = 0x0200;
     private static final int PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+    private static final int SYSTEM_PROCESS_IDLE = 0;
+    private static final int SYSTEM_PROCESS_SYSTEM = 4;
 
-    private volatile Set<String> whitelist;
+    /** Scan cadence. 5s: snappy un-throttle on focus, negligible overhead. */
+    public static final int SCAN_SECONDS = 5;
+
+    /** Consolidated protected list (kept name for API compatibility). */
+    public static final Set<String> DEFAULT_WHITELIST = SafetyPolicy.PROTECTED_PROCESSES;
+
+    private volatile Set<String> userExclusions = Set.of();
+    /** PIDs we applied EcoQoS to; restore exactly these, never anything else. */
     private final Set<Long> currentlyThrottledPids = ConcurrentHashMap.newKeySet();
+    /** Prior power-throttling state snapshot per PID, captured before we change it;
+     *  restored verbatim on un-throttle (else reset ControlMask=0). */
+    private final Map<Long, PowerThrottlingState> priorStates = new ConcurrentHashMap<>();
     private ScheduledExecutorService scheduler;
     private volatile boolean enabled = false;
-    // One-time diagnostics: if a scan attempts throttles and every single one fails,
-    // something systemic is wrong (EDR blocking OpenProcess, OS support) - log once.
+    /** One-time diagnostic: every throttle attempt failed (EDR/permissions/OS). */
     private volatile boolean warnedAllThrottlesFailing = false;
 
-    // Default whitelist based on EnergyStarX documented known-conflict list
-    public static final Set<String> DEFAULT_WHITELIST = Set.of(
-        "logioptionsplus.exe", "logioptionsplus_agent.exe",   // mouse/peripheral software — throttling causes cursor lag
-        "steam.exe", "steamwebhelper.exe",                      // gaming overlay/download management
-        "discord.exe",                                          // voice chat — throttling causes audio stutter
-        "startallback.exe", "explorerpatcher.exe",              // taskbar enhancers — known to crash on tray hover when throttled
-        "obs64.exe", "obs32.exe",                                // screen recording — must not be throttled even in background
-        "wbs.exe", "windowsbatterysaver.exe",                    // WBS itself, redundant safety alongside the PID check
-        "taskmgr.exe",                                           // Task Manager (prevent observer-effect lag)
-        // Core shell/system processes - throttling these causes UI/compositor lag and
-        // tray instability (the class of problem the header comment warns about)
-        "dwm.exe", "explorer.exe", "sihost.exe", "searchhost.exe",
-        "startmenuexperiencehost.exe", "shellexperiencehost.exe",
-        "applicationframehost.exe", "textinputhost.exe", "ctfmon.exe",
-        "csrss.exe", "winlogon.exe", "services.exe", "svchost.exe",
-        "lsass.exe", "runtimebroker.exe", "taskhostw.exe", "fontdrvhost.exe",
-        // Console infrastructure - throttling the console host stalls pipe I/O and
-        // makes every background terminal sluggish
-        "conhost.exe", "openconsole.exe", "windowsterminal.exe",
-        // Java launcher names - protects dev/fat-jar runs (the app throttling itself
-        // freezes its own UI); packaged exe is covered by the names + PID check above
-        "java.exe", "javaw.exe"
-    );
+    // Own identity, captured once (self-protection).
+    private final long selfPid = ProcessHandle.current().pid();
+    private final String selfExe = detectSelfExe();
 
-    public EcoQosThrottleService() {
-        this.whitelist = new HashSet<>(DEFAULT_WHITELIST);
-    }
+    public EcoQosThrottleService() {}
 
-    public EcoQosThrottleService(Set<String> whitelist) {
-        this.whitelist = new HashSet<>(whitelist);
+    /** @deprecated whitelist arg retained for compatibility; entries are merged as user exclusions. */
+    @Deprecated
+    public EcoQosThrottleService(Set<String> extraExclusions) {
+        if (extraExclusions != null) {
+            Set<String> s = new HashSet<>();
+            for (String e : extraExclusions) s.add(SafetyPolicy.normalizeExclusion(e));
+            s.remove("");
+            this.userExclusions = Set.copyOf(s);
+        }
     }
 
     /**
-     * Replace the whitelist with defaults plus user-supplied extras
-     * (comma-separated exe names from settings).
+     * Replace user exclusions with the supplied comma/semicolon-separated exe
+     * names (added on top of the built-in protected list; can never re-enable
+     * throttling a protected/system process).
      */
     public void setUserWhitelist(String csv) {
-        Set<String> merged = new HashSet<>(DEFAULT_WHITELIST);
+        Set<String> extras = new HashSet<>();
         if (csv != null) {
             for (String s : csv.split("[,;]")) {
-                String t = s.trim().toLowerCase();
-                if (!t.isEmpty()) merged.add(t);
+                String t = SafetyPolicy.normalizeExclusion(s);
+                if (!t.isEmpty()) extras.add(t);
             }
         }
-        this.whitelist = merged;
+        this.userExclusions = Set.copyOf(extras);
     }
 
     public synchronized void start() {
-        if (enabled) return; // guard: don't leak a second scheduler
+        if (enabled) return; // guard: never leak a second scheduler
         enabled = true;
         warnedAllThrottlesFailing = false;
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -99,119 +111,222 @@ public class EcoQosThrottleService {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleAtFixedRate(this::scanAndApply, 0, 5, TimeUnit.SECONDS);
+        scheduler.scheduleAtFixedRate(this::scanAndApply, 0, SCAN_SECONDS, TimeUnit.SECONDS);
     }
+
     public synchronized void stop() {
         enabled = false;
-        if (scheduler != null) scheduler.shutdownNow();
-        scheduler = null;
-        // restore normal scheduling on everything we touched
-        for (Long pid : currentlyThrottledPids) setThrottle(pid, false);
-        currentlyThrottledPids.clear();
+        if (scheduler != null) { scheduler.shutdownNow(); scheduler = null; }
+        restoreAll(); // restore everything we changed; never touch others
     }
 
     private void scanAndApply() {
         if (!enabled) return;
-        long foregroundPid = getForegroundProcessId();
-
-        // Find the executable name of the foreground process to unthrottle its entire process group (e.g. all Edge processes)
-        String foregroundExe = "";
-        if (foregroundPid > 0) {
-            Optional<ProcessHandle> fgPh = ProcessHandle.of(foregroundPid);
-            if (fgPh.isPresent()) {
-                Optional<String> name = fgPh.get().info().command();
-                foregroundExe = name.map(n -> n.substring(n.lastIndexOf('\\') + 1).toLowerCase()).orElse("");
-            }
-        }
-
-        // "Background throttling" must mean BACKGROUND: any process with a visible,
-        // non-minimized window (Notepad, Settings, Snipping Tool...) is in active use
-        // and is exempt. Restored windows are un-throttled by the next scan.
-        Set<Long> visiblePids = VisibleWindows.visibleWindowPids();
-
-        int throttleAttempts = 0;
-        int throttleSuccesses = 0;
-        for (ProcessHandle p : ProcessHandle.allProcesses().toList()) {
-            long pid = p.pid();
-            Optional<String> name = p.info().command();
-            String exeName = name.map(n -> n.substring(n.lastIndexOf('\\') + 1).toLowerCase()).orElse("");
-            if (exeName.isEmpty()) {
-                // Coverage: some user-session processes expose only commandLine()
-                // (with arguments) - strip args the same way EcoService does so they
-                // can still be whitelist-matched and throttled
-                exeName = EcoService.extractExeName(p.info().commandLine().orElse(""));
+        try {
+            boolean gaming = GamingGuard.isGamingFullscreen();
+            if (gaming) {
+                // Gaming-safe mode: throttle nothing; restore anything we had.
+                restoreAll();
+                return;
             }
 
-            // The foreground app is NEVER throttled - neither itself, nor its
-            // exe-name siblings (all Edge processes), nor its process tree
-            // (a focused terminal's child shells: powershell/cmd under WindowsTerminal)
-            boolean isForegroundApp = (pid == foregroundPid)
-                    || (!exeName.isEmpty() && exeName.equals(foregroundExe))
-                    || ProcessTree.isInTree(pid, foregroundPid);
+            long foregroundPid = getForegroundProcessId();
+            String foregroundExe = foregroundExeName(foregroundPid);
+            Set<Long> visiblePids = VisibleWindows.visibleWindowPids();
+            int selfSession = currentSessionId();
 
-            boolean shouldThrottle = !isForegroundApp
-                    && pid != ProcessHandle.current().pid()   // never throttle WBS itself
-                    && !visiblePids.contains(pid)             // never throttle apps with visible windows
-                    && !whitelist.contains(exeName)
-                    && !exeName.isEmpty();
+            int throttleAttempts = 0;
+            int throttleSuccesses = 0;
 
-            boolean currentlyThrottled = currentlyThrottledPids.contains(pid);
-            if (shouldThrottle && !currentlyThrottled) {
-                // Re-check: stop() may have raced us mid-scan - never ADD throttles
-                // after a stop, or that PID stays throttled with no scheduler running
+            List<ProcessHandle> processes;
+            try {
+                processes = ProcessHandle.allProcesses().toList();
+            } catch (Throwable t) {
+                return; // can't enumerate safely -> change nothing this scan
+            }
+
+            for (ProcessHandle p : processes) {
                 if (!enabled) break;
-                throttleAttempts++;
-                if (setThrottle(pid, true)) {
-                    currentlyThrottledPids.add(pid);
-                    throttleSuccesses++;
+                long pid = p.pid();
+                try {
+                    String exeName = processExeName(p); // "" when unknown
+                    boolean nameKnown = !exeName.isEmpty();
+
+                    boolean inForegroundTree = foregroundPid > 0 && ProcessTree.isInTree(pid, foregroundPid);
+                    boolean hasVisibleWindow = visiblePids.contains(pid);
+                    boolean protectedName = !nameKnown; // unknown handled in policy; also guard here
+                    int sessionId = processSessionId(pid);
+                    boolean sessionKnown = sessionId >= 0;
+
+                    SafetyPolicy.ProcessFacts facts = new SafetyPolicy.ProcessFacts(
+                            pid, exeName, sessionId, sessionKnown, inForegroundTree,
+                            hasVisibleWindow, protectedName);
+                    SafetyPolicy.Context ctx = new SafetyPolicy.Context(
+                            selfPid, selfExe, foregroundPid, foregroundExe, gaming, userExclusions);
+
+                    boolean shouldThrottle = nameKnown
+                            && pid != SYSTEM_PROCESS_IDLE && pid != SYSTEM_PROCESS_SYSTEM
+                            && SafetyPolicy.shouldThrottle(facts, ctx);
+
+                    // Unknown-process protection: never throttle what we can't identify.
+                    if (!nameKnown) shouldThrottle = false;
+                    // Never throttle processes we can't safely open later; OpenProcess will tell us.
+
+                    boolean currentlyThrottled = currentlyThrottledPids.contains(pid);
+                    if (shouldThrottle && !currentlyThrottled) {
+                        if (!enabled) break; // a stop() raced us; don't ADD after stop
+                        throttleAttempts++;
+                        if (setThrottle(pid, true)) {
+                            currentlyThrottledPids.add(pid);
+                            throttleSuccesses++;
+                        }
+                    } else if (!shouldThrottle && currentlyThrottled) {
+                        if (setThrottle(pid, false)) currentlyThrottledPids.remove(pid);
+                        else currentlyThrottledPids.remove(pid); // process may have exited; drop our record
+                    }
+                } catch (Throwable ignored) {
+                    // A single process failing must never break the scan.
                 }
-            } else if (!shouldThrottle && currentlyThrottled) {
-                setThrottle(pid, false);
-                currentlyThrottledPids.remove(pid);
             }
-        }
-        // Diagnostics: distinguish "nothing to throttle" from "every call blocked"
-        if (throttleAttempts >= 10 && throttleSuccesses == 0 && !warnedAllThrottlesFailing) {
-            warnedAllThrottlesFailing = true;
-            System.err.println("EcoQoS: all " + throttleAttempts + " throttle attempts failed this scan - "
-                    + "OpenProcess/SetProcessInformation blocked (EDR, permissions, or unsupported OS). Efficiency Mode is NOT being applied.");
-        }
-        // prune dead pids
-        currentlyThrottledPids.removeIf(pid -> !ProcessHandle.of(pid).isPresent());
-        // Lost the race with stop(): clean up anything this scan added after the clear
-        if (!enabled) {
-            for (Long pid : currentlyThrottledPids) setThrottle(pid, false);
-            currentlyThrottledPids.clear();
+
+            // Diagnostics: distinguish "nothing to throttle" from "every call blocked".
+            if (throttleAttempts >= 10 && throttleSuccesses == 0 && !warnedAllThrottlesFailing) {
+                warnedAllThrottlesFailing = true;
+                System.err.println("EcoQoS: all " + throttleAttempts + " throttle attempts failed this scan - "
+                        + "OpenProcess/SetProcessInformation blocked (EDR, permissions, or unsupported OS). "
+                        + "Efficiency Mode is NOT being applied. Try Restart as Administrator.");
+            }
+
+            // Prune dead pids (PID-reuse safety).
+            currentlyThrottledPids.removeIf(pid -> !ProcessHandle.of(pid).isPresent());
+
+            // Lost the race with stop(): restore anything added after the clear.
+            if (!enabled) restoreAll();
+        } catch (Throwable t) {
+            // A scan must never throw into the scheduler; change nothing on error.
+            if (!enabled) restoreAll();
         }
     }
 
-    private boolean setThrottle(long pid, boolean on) {
-        Kernel32Ext kernel32 = Kernel32Ext.INSTANCE;
-        int access = PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION;
-        // OpenProcess returns a HANDLE
-        com.sun.jna.platform.win32.WinNT.HANDLE h = kernel32.OpenProcess(access, false, (int) pid);
-        if (h == null) return false; // access denied (system/elevated process)
-        try {
-            PowerThrottlingState state = on ? PowerThrottlingState.throttleOn() : PowerThrottlingState.throttleOff();
-            return kernel32.SetProcessInformation(
-                    h, Kernel32Ext.ProcessPowerThrottling, state, state.size());
-        } finally {
-            kernel32.CloseHandle(h);
+    /** Restore EcoQoS on everything we changed; never touch anything else. */
+    private void restoreAll() {
+        for (Long pid : new ArrayList<>(currentlyThrottledPids)) {
+            setThrottle(pid, false);
         }
+        currentlyThrottledPids.clear();
+        priorStates.clear();
+    }
+
+    /** Apply/remove execution-speed throttling. Always opens+closes a fresh handle.
+     *  On throttle-on we snapshot the prior state; on throttle-off we restore it
+     *  verbatim, falling back to ControlMask=0 (system-managed). Never touches
+     *  anything but execution-speed throttling, and only on processes we set. */
+    private boolean setThrottle(long pid, boolean on) {
+        if (pid <= 4) return false; // never touch idle/System
+        Kernel32Ext kernel32 = Kernel32Ext.INSTANCE;
+        WinNT.HANDLE h = null;
+        try {
+            h = kernel32.OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_LIMITED_INFORMATION, false, checkedPid(pid));
+            if (h == null || WinBase.INVALID_HANDLE_VALUE.equals(h)) return false; // access denied / protected / gone
+
+            if (on) {
+                // Snapshot prior state (so restore can't clobber user/system settings).
+                PowerThrottlingState prior = new PowerThrottlingState();
+                try {
+                    if (kernel32.GetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, prior, prior.size())) {
+                        priorStates.put(pid, prior.copy());
+                    }
+                } catch (Throwable ignored) {}
+                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling,
+                        PowerThrottlingState.throttleOn(), PowerThrottlingState.throttleOn().size());
+            } else {
+                PowerThrottlingState restore = priorStates.remove(pid);
+                if (restore == null) restore = PowerThrottlingState.reset(); // ControlMask=0: system-managed
+                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, restore, restore.size());
+            }
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (h != null && !WinBase.INVALID_HANDLE_VALUE.equals(h)) {
+                try { kernel32.CloseHandle(h); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static int checkedPid(long pid) {
+        // Windows PIDs are 32-bit; clamp rather than wrap to a negative int.
+        if (pid < 0 || pid > 0xFFFFFFFFL) return -1;
+        return (int) pid; // DWORD bit pattern; invalid pids simply fail OpenProcess
+    }
+
+    private static String processExeName(ProcessHandle p) {
+        try {
+            Optional<String> cmd = p.info().command();
+            if (cmd.isPresent() && !cmd.get().isBlank()) {
+                String name = ExeName.extract(cmd.get());
+                if (!name.isEmpty()) return name;
+            }
+            Optional<String> cl = p.info().commandLine();
+            if (cl.isPresent() && !cl.get().isBlank()) {
+                return ExeName.extract(cl.get()); // "" stays "" = unknown -> not throttled
+            }
+        } catch (Throwable ignored) {}
+        return ""; // unknown
+    }
+
+    private static String foregroundExeName(long foregroundPid) {
+        if (foregroundPid <= 0) return "";
+        try {
+            return ProcessHandle.of(foregroundPid)
+                    .map(EcoQosThrottleService::processExeName)
+                    .orElse("");
+        } catch (Throwable t) { return ""; }
+    }
+
+    private static int processSessionId(long pid) {
+        try {
+            Kernel32Ext k = Kernel32Ext.INSTANCE;
+            IntByReference sess = new IntByReference(-1);
+            if (k.ProcessIdToSessionId(checkedPid(pid), sess)) return sess.getValue();
+        } catch (Throwable ignored) {}
+        return -1; // unknown
+    }
+
+    private static int currentSessionId() {
+        try {
+            Kernel32Ext k = Kernel32Ext.INSTANCE;
+            IntByReference sess = new IntByReference(-1);
+            if (k.ProcessIdToSessionId(k.GetCurrentProcessId(), sess)) return sess.getValue();
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    private static String detectSelfExe() {
+        try {
+            return ExeName.extract(ProcessHandle.current().info().command().orElse(""));
+        } catch (Throwable t) { return ""; }
     }
 
     private long getForegroundProcessId() {
-        User32Ext user32 = User32Ext.INSTANCE;
-        com.sun.jna.platform.win32.WinDef.HWND fg = user32.GetForegroundWindow();
-        if (fg == null) return -1;
-        com.sun.jna.ptr.IntByReference pidRef = new com.sun.jna.ptr.IntByReference();
-        int threadId = user32.GetWindowThreadProcessId(fg, pidRef);
-        if (threadId > 0) {
-            return pidRef.getValue();
-        }
-        return -1;
+        try {
+            User32Ext user32 = User32Ext.INSTANCE;
+            WinDef.HWND fg = user32.GetForegroundWindow();
+            if (fg == null) return -1;
+            IntByReference pidRef = new IntByReference();
+            int threadId = user32.GetWindowThreadProcessId(fg, pidRef);
+            return threadId > 0 ? pidRef.getValue() : -1;
+        } catch (Throwable t) { return -1; }
+    }
+
+    /** True if this exe would never be throttled: built-in protected or user-excluded. */
+    public boolean isExcluded(String exe) {
+        String n = SafetyPolicy.normalizeExclusion(exe);
+        return SafetyPolicy.PROTECTED_PROCESSES.contains(n) || userExclusions.contains(n);
     }
 
     public int getThrottledCount() { return currentlyThrottledPids.size(); }
     public boolean isEnabled() { return enabled; }
+
+    /** Back-compat alias. */
+    public static String extractExeName(String cmd) { return ExeName.extract(cmd); }
 }

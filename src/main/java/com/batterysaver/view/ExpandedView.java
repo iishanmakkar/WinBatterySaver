@@ -163,6 +163,16 @@ public class ExpandedView {
             }
         });
 
+        // Own-overhead: track visibility. When hidden in tray, stop UI-only work
+        // (process list) and pause process CPU sampling. Also pause rendering.
+        stage.showingProperty().addListener((o, was, is) -> {
+            boolean showing = Boolean.TRUE.equals(is);
+            vm.setWindowVisible(showing);
+            if (!showing && drainerTl != null) drainerTl.pause();
+            if (showing && drainerTl != null) drainerTl.play();
+        });
+        vm.setWindowVisible(stage.isShowing());
+
         // Pause the 10s drainer timeline while hidden to avoid wasted work in tray
         if (drainerTl != null) {
             if (!stage.isShowing()) drainerTl.pause();
@@ -264,7 +274,7 @@ public class ExpandedView {
         VBox ecoCard = new VBox(8);
         ecoCard.getStyleClass().add("card");
         ecoCard.setPadding(new Insets(12));
-        Label ecoTitle = new Label("⚡ EnergyStar EcoQoS Background Throttling");
+        Label ecoTitle = new Label("âš¡ EnergyStar EcoQoS Background Throttling");
         ecoTitle.getStyleClass().add("card-title");
         Label ecoDesc = new Label("Automatically throttles background applications to Windows Efficiency Mode (green leaf in Task Manager) when they lose focus.");
         ecoDesc.setWrapText(true);
@@ -318,9 +328,9 @@ public class ExpandedView {
         VBox optimizeCard = new VBox(8);
         optimizeCard.getStyleClass().add("card");
         optimizeCard.setPadding(new Insets(12));
-        Label optTitle = new Label("One-Click RAM & Power Optimizer");
+        Label optTitle = new Label("Save Battery Now");
         optTitle.getStyleClass().add("card-title");
-        Label optDesc = new Label("Enable Power Saver, lower brightness to 40%, and free cached RAM from background apps. Your visible apps and Windows shell are never touched - no lag.");
+        Label optDesc = new Label("Enable Windows Power Saver and lower brightness to 40%. No RAM trimming, no killing apps - your visible apps, games, and Windows shell are never touched, so no lag.");
         optDesc.setWrapText(true);
         optDesc.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         BatteryOptimizerService optimizer = new BatteryOptimizerService(vm.getPowerSaverService());
@@ -343,9 +353,9 @@ public class ExpandedView {
         optBtn.setOnAction(e -> {
             optBtn.setDisable(true);
             optBtn.setText("Optimizing...");
-            optResult.setText("Running - trimming working sets (may take 2-4s)...");
+            optResult.setText("Applying Power Saver + dimming (non-fatal)...");
             new Thread(() -> {
-                BatteryOptimizerService.Result r = optimizer.optimize(true, true, true);
+                BatteryOptimizerService.Result r = optimizer.optimize(true, true);
                 Platform.runLater(() -> {
                     optBtn.setDisable(false);
                     optBtn.setText("Optimize Now - Save Battery");
@@ -506,11 +516,11 @@ public class ExpandedView {
         tipsCard.setPadding(new Insets(10));
         Label tipsTitle = new Label("How to Improve Battery Health");
         tipsTitle.getStyleClass().add("card-title");
-        Label t1 = new Label("• Keep charge 20-80% (set limit 80% in Settings) - avoids stress, doubles cycle life vs 0-100%");
-        Label t2 = new Label("• Avoid heat >35C - heat is #1 killer (don't game on cushion, keep vents clear)");
-        Label t3 = new Label("• Calibrate monthly: charge to 100%, discharge to 5%, then full charge - fixes % estimation");
-        Label t4 = new Label("• When unplugged, WBS auto-enables Power Saver + dims to 40% - saves ~15% drain");
-        Label t5 = new Label("• EnergyStar EcoQoS automatically throttles background apps - saves 15-30% battery");
+        Label t1 = new Label("â€¢ Keep charge 20-80% (set limit 80% in Settings) - avoids stress, doubles cycle life vs 0-100%");
+        Label t2 = new Label("â€¢ Avoid heat >35C - heat is #1 killer (don't game on cushion, keep vents clear)");
+        Label t3 = new Label("â€¢ Calibrate monthly: charge to 100%, discharge to 5%, then full charge - fixes % estimation");
+        Label t4 = new Label("â€¢ When unplugged, WBS auto-enables Power Saver + dims to 40% - saves ~15% drain");
+        Label t5 = new Label("â€¢ EnergyStar EcoQoS automatically throttles background apps - saves 15-30% battery");
         for (Label l : new Label[]{t1,t2,t3,t4,t5}) { l.setWrapText(true); l.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text;"); }
         tipsCard.getChildren().addAll(tipsTitle, t1, t2, t3, t4, t5);
 
@@ -1055,3 +1065,4 @@ public class ExpandedView {
         return Math.max(min, Math.min(max, v));
     }
 }
+

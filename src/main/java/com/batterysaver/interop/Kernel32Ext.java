@@ -21,7 +21,7 @@ import com.sun.jna.win32.W32APIOptions;
  * Known limitations documented (don't hide them):
  * - Mouse-related software may lag if not whitelisted
  * - Some taskbar enhancement tools may become unstable when their process is throttled
- *   while a tray icon is hovered — whitelist proactively
+ *   while a tray icon is hovered â€” whitelist proactively
  * - Child processes don't auto-un-throttle just because their parent gets focus
  * - System/Session-0 processes silently skipped (OpenProcess fails)
  */
@@ -66,13 +66,24 @@ public interface Kernel32Ext extends StdCallLibrary {
                                    com.batterysaver.interop.PowerThrottlingState processInformation,
                                    int processInformationSize);
 
+    /** GetProcessInformation - read current power-throttling state (ProcessPowerThrottling=4). @return true on success. */
+    boolean GetProcessInformation(com.sun.jna.platform.win32.WinNT.HANDLE hProcess, int processInformationClass,
+                                   com.batterysaver.interop.PowerThrottlingState processInformation,
+                                   int processInformationSize);
+
     /** Close a process handle opened by OpenProcess. */
     boolean CloseHandle(com.sun.jna.platform.win32.WinNT.HANDLE hProcess);
 
     /** Free a buffer returned by PowerGetActiveScheme (maps HLOCAL as Pointer). */
     com.sun.jna.Pointer LocalFree(com.sun.jna.Pointer hMem);
 
-    /** EcoQoS execution speed throttling class index — stable enum value per
+    /** PID of the current process. */
+    int GetCurrentProcessId();
+
+    /** Retrieve the session id for a process id. @return true on success. */
+    boolean ProcessIdToSessionId(int dwProcessId, com.sun.jna.ptr.IntByReference pSessionId);
+
+    /** EcoQoS execution speed throttling class index â€” stable enum value per
      *  processthreadsapi.h, matching EnergyStarX implementation. */
     int ProcessPowerThrottling = 4;
 }

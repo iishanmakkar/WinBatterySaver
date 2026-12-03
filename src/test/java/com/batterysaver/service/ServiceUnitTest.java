@@ -16,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class ServiceUnitTest {
 
-    // ── IdleDimmingService wrap math ────────────────────────────────────────
+    // â”€â”€ IdleDimmingService wrap math â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void idleMillisBasicDelta() {
@@ -37,34 +37,34 @@ public class ServiceUnitTest {
         assertEquals(0L, IdleDimmingService.idleMillis(t, t));
     }
 
-    // ── EcoService exe-name extraction ──────────────────────────────────────
+    // â”€â”€ ExeName exe-name extraction â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void exeNameFromFullPath() {
-        assertEquals("chrome.exe", EcoService.extractExeName("C:\\Program Files\\Chrome\\chrome.exe"));
+        assertEquals("chrome.exe", com.batterysaver.util.ExeName.extract("C:\\Program Files\\Chrome\\chrome.exe"));
     }
 
     @Test
     void exeNameStripsArguments() {
         // commandLine() fallback includes arguments
-        assertEquals("chrome.exe", EcoService.extractExeName("C:\\path\\chrome.exe --type=renderer --foo=1"));
+        assertEquals("chrome.exe", com.batterysaver.util.ExeName.extract("C:\\path\\chrome.exe --type=renderer --foo=1"));
     }
 
     @Test
     void exeNameHandlesSpacesInPath() {
         // regression: naive first-space split made this "program"
-        assertEquals("chrome.exe", EcoService.extractExeName("C:\\Program Files\\Google\\Chrome\\chrome.exe"));
-        assertEquals("app.exe", EcoService.extractExeName("\"C:\\Program Files\\My App\\app.exe\" --flag"));
+        assertEquals("chrome.exe", com.batterysaver.util.ExeName.extract("C:\\Program Files\\Google\\Chrome\\chrome.exe"));
+        assertEquals("app.exe", com.batterysaver.util.ExeName.extract("\"C:\\Program Files\\My App\\app.exe\" --flag"));
     }
 
     @Test
     void exeNameLowercasedAndHandlesEmpty() {
-        assertEquals("notepad.exe", EcoService.extractExeName("notepad.EXE"));
-        assertEquals("", EcoService.extractExeName(""));
-        assertEquals("", EcoService.extractExeName(null));
+        assertEquals("notepad.exe", com.batterysaver.util.ExeName.extract("notepad.EXE"));
+        assertEquals("", com.batterysaver.util.ExeName.extract(""));
+        assertEquals("", com.batterysaver.util.ExeName.extract(null));
     }
 
-    // ── SettingsService JSON round-trip ─────────────────────────────────────
+    // â”€â”€ SettingsService JSON round-trip â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void settingsJsonRoundTrip() {
@@ -114,7 +114,7 @@ public class ServiceUnitTest {
         assertTrue(back.ecoQosEnabled);
     }
 
-    // ── BatteryHistoryChart downsample ──────────────────────────────────────
+    // â”€â”€ BatteryHistoryChart downsample â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void downsampleKeepsBoundsAndOrder() {
@@ -144,7 +144,7 @@ public class ServiceUnitTest {
         assertSame(entries, BatteryHistoryChart.downsample(entries, 60));
     }
 
-    // ── UpdateCheckService semver edges ─────────────────────────────────────
+    // â”€â”€ UpdateCheckService semver edges â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void semverEdgeCases() {
@@ -156,7 +156,7 @@ public class ServiceUnitTest {
         assertFalse(UpdateCheckService.isNewer("1.0.0", null));
     }
 
-    // ── ChargeLimitReminder clamping ────────────────────────────────────────
+    // â”€â”€ ChargeLimitReminder clamping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
     void chargeReminderClampsLimitBounds() {
@@ -168,7 +168,7 @@ public class ServiceUnitTest {
         assertTrue(r.isAlreadyNotified(), "61% is at/above clamped limit 60 - notify");
     }
 
-    // ── BatteryHealthService parsing (regression: capacity-history fixture) ─
+    // â”€â”€ BatteryHealthService parsing (regression: capacity-history fixture) â”€
 
     @Test
     void healthParsingIgnoresCapacityHistoryTable() {
@@ -229,3 +229,4 @@ public class ServiceUnitTest {
         @Override public void showWarning(String title, String message) {}
     };
 }
+

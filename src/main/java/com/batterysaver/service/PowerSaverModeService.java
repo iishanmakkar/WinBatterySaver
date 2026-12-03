@@ -1,52 +1,120 @@
 package com.batterysaver.service;
 
+/**
+ * Power Saver mode: activate Windows' Power Saver scheme + dim brightness, and
+ * restore EXACTLY what was there before - safely.
+ *
+ * Restoration safety (never damage user settings / never clobber later changes):
+ *  - snapshot the previous plan GUID + brightness ONCE on enable (re-entrant
+ *    enable() while already active does NOT overwrite the snapshot),
+ *  - if the previous plan can't be read, we still switch to Power Saver but
+ *    remember we don't know the original -> on disable we restore to Balanced
+ *    only as a last resort, never silently onto an unknown scheme,
+ *  - if the previous plan was already Power Saver, leave it on Power Saver
+ *    (don't "restore" onto saver), restore to Balanced only when it wasn't us,
+ *  - restore brightness only if we actually changed it and we recorded a value,
+ *  - a snapshot taken by us is restored at most once; enable()/disable() are
+ *    synchronized so concurrent auto-saver + manual toggle can't interleave,
+ *  - if we can't read current state we still try to restore our recorded value,
+ *    and we never block indefinitely (services apply timeouts).
+ */
 public class PowerSaverModeService {
+
     private final PowerPlanService powerPlanService = new PowerPlanService();
     private final BrightnessService brightnessService = new BrightnessService();
-    // enable()/disable() run concurrently from the vm-poller (auto-saver) and the
-    // manual-toggle worker thread - synchronize both so the saved restore state
-    // (previousPlanGuid/previousBrightness) can never be interleaved/lost
-    private String previousPlanGuid;
-    private int previousBrightness = -1;
+
+    // Snapshot taken on enable; restored once on disable. Guarded by `this`.
+    private String previousPlanGuid;      // null = we didn't record one
+    private boolean previousPlanKnown;     // could we read the original plan?
+    private boolean previousPlanWasSaver;  // original was already Power Saver
+    private int previousBrightness = -1;   // -1 = unknown
+    private boolean brightnessChanged;     // did WE change brightness?
     private volatile boolean active = false;
 
     public synchronized void enable(int dimToPercent) {
-        try {
-            previousPlanGuid = powerPlanService.getActivePlanGuid();
-            if (previousPlanGuid != null && powerPlanService.isPowerSaverGuid(previousPlanGuid)) {
-                previousPlanGuid = PowerPlanService.BALANCED;
+        boolean reentering = active;
+
+        // Capture original state ONCE (re-entrant enable doesn't clobber snapshot).
+        if (!reentering) {
+            resetSnapshot();
+            String cur = null;
+            try {
+                cur = powerPlanService.getActivePlanGuid();
+            } catch (Exception e) {
+                System.err.println("OS Power Plan read skipped: " + e.getMessage());
+            }
+            previousPlanKnown = cur != null && !cur.isBlank();
+            if (previousPlanKnown) {
+                previousPlanWasSaver = powerPlanService.isPowerSaverGuid(cur);
+                // Don't snapshot Power Saver as the thing to restore to.
+                previousPlanGuid = previousPlanWasSaver ? null : cur;
             }
             try {
-                previousBrightness = brightnessService.getBrightness();
-            } catch (Exception ignored) {}
-        } catch (Exception e) {
-            System.err.println("OS Power Plan switch skipped: " + e.getMessage());
+                int b = brightnessService.getBrightness();
+                if (b >= 0 && b <= 100) previousBrightness = b;
+            } catch (Exception ignored) { /* unsupported display: nothing to restore */ }
         }
+
+        // Activate Power Saver (verified inside; non-fatal on failure).
         try {
             powerPlanService.ensureAndActivatePowerSaver();
         } catch (Exception e) {
             System.err.println("OS Power Plan enable skipped: " + e.getMessage());
         }
-        try {
-            brightnessService.setBrightness(dimToPercent);
-        } catch (Exception ignored) {}
+
+        // Dim brightness (non-fatal). Only remember we changed it if we had a value to restore.
+        // Gaming-safe: never dim during a fullscreen game / presentation.
+        if (dimToPercent >= 0 && dimToPercent <= 100
+                && !com.batterysaver.util.GamingGuard.isGamingFullscreen()) {
+            try {
+                brightnessService.setBrightness(dimToPercent);
+                brightnessChanged = previousBrightness >= 0; // can only restore what we read
+            } catch (Exception ignored) {}
+        }
+
         active = true;
     }
 
     public synchronized void disable() {
-        if (!active && previousPlanGuid == null) return;
+        if (!active && previousPlanGuid == null && !brightnessChanged) { resetSnapshot(); return; }
         try {
-            if (previousPlanGuid != null) powerPlanService.setActivePlan(previousPlanGuid);
-            else powerPlanService.setActivePlan(PowerPlanService.BALANCED);
+            if (previousPlanWasSaver) {
+                // We never moved off Power Saver; leave it. (Don't restore to Balanced.)
+            } else if (previousPlanKnown && previousPlanGuid != null) {
+                // Only restore if WE are still the one holding Power Saver on;
+                // never clobber a plan the user switched to meanwhile.
+                if (isCurrentlySaver()) powerPlanService.setActivePlan(previousPlanGuid);
+            } else {
+                // We switched to Power Saver but didn't capture the original.
+                // Restore to Balanced (Windows default) - better than staying on saver
+                // we forced, but we don't touch anything else.
+                if (isCurrentlySaver()) powerPlanService.setActivePlan(PowerPlanService.BALANCED);
+            }
         } catch (Exception e) {
             System.err.println("OS Power Plan restore skipped: " + e.getMessage());
         }
-        try {
-            if (previousBrightness >= 0) brightnessService.setBrightness(previousBrightness);
-        } catch (Exception ignored) {}
+        // Restore brightness only if WE changed it and we recorded the original.
+        if (brightnessChanged && previousBrightness >= 0) {
+            try { brightnessService.setBrightness(previousBrightness); }
+            catch (Exception ignored) {}
+        }
         active = false;
+        resetSnapshot();
+    }
+
+    private boolean isCurrentlySaver() {
+        try {
+            String cur = powerPlanService.getActivePlanGuid();
+            return cur != null && powerPlanService.isPowerSaverGuid(cur);
+        } catch (Exception e) { return active; }
+    }
+
+    private void resetSnapshot() {
         previousPlanGuid = null;
+        previousPlanKnown = false;
+        previousPlanWasSaver = false;
         previousBrightness = -1;
+        brightnessChanged = false;
     }
 
     public boolean isActive() { return active || isActiveReal(); }
