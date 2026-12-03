@@ -53,6 +53,9 @@ public class BatteryStatusService {
                     b.setCriticalFlag((flag & 4) != 0);
                     b.setChargingFlag((flag & 8) != 0);
                     b.setNoBatteryFlag((flag & 128) != 0);
+                    // SystemStatusFlag bit0 = Windows Battery/Energy Saver active (Win10+)
+                    int sysFlag = Byte.toUnsignedInt(status.SystemStatusFlag);
+                    b.setBatterySaverFlag((sysFlag & 1) != 0);
 
                     lastBattery = b;
                 }

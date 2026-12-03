@@ -24,9 +24,24 @@ public class WakeLockService {
         return runCapture("powercfg", "/requests");
     }
 
-    /** `powercfg /sleepstudy` writes an HTML to temp + parses nothing; we just return raw text availability. */
+    /** `powercfg /waketimers`: scheduled wake timers (read-only). */
+    public String wakeTimers() { return runCapture("powercfg", "/waketimers"); }
+
+    /** `powercfg /lastwake`: what last woke the system (read-only). */
+    public String lastWake() { return runCapture("powercfg", "/lastwake"); }
+
+    /** `powercfg /requestsoverride` listing (read-only). NOTE: we never add/remove overrides. */
+    public String requestOverrides() { return runCapture("powercfg", "/requestsoverride"); }
+
+    /** `powercfg /devicequery wake_armed`: devices that can wake the system (read-only). */
+    public String wakeArmedDevices() { return runCapture("powercfg", "/devicequery", "wake_armed"); }
+
+    /** `powercfg /systemsleepdiagnostics` (SleepStudy-style; read-only; may need admin; writes its own HTML). */
+    public boolean systemSleepDiagnosticsSupported() { return true; }
+
+    /** `powercfg /sleepstudy` is NOT auto-generated (it writes an HTML file + can drain); call only on user action. */
     public boolean sleepStudySupported() {
-        // We don't generate a sleep study automatically (it writes a file); expose hint.
+        // We do not auto-generate sleepstudy; expose hint.
         return true;
     }
 

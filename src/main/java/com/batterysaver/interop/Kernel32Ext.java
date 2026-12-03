@@ -36,6 +36,7 @@ public interface Kernel32Ext extends StdCallLibrary {
     int ES_DISPLAY_REQUIRED = 0x00000002;
 
     int SetThreadExecutionState(int esFlags);
+    // (see above; call with ES_CONTINUOUS to clear; WBS never holds ES_SYSTEM_REQUIRED/ES_DISPLAY_REQUIRED)
 
     // Tick count for idle detection (milliseconds since boot)
     int GetTickCount();

@@ -52,6 +52,8 @@ public class Main extends Application {
     @Override
     public void start(Stage primaryStage) {
         Platform.setImplicitExit(false);
+        // WBS must NEVER keep the system awake. Clear execution-state; never set ES_SYSTEM_REQUIRED/ES_DISPLAY_REQUIRED.
+        try { com.batterysaver.interop.Kernel32Ext.INSTANCE.SetThreadExecutionState(com.batterysaver.interop.Kernel32Ext.ES_CONTINUOUS); } catch (Throwable ignored) {}
         // primaryStage is unused (hidden) - we use our own borderless stages
         primaryStage.hide();
 

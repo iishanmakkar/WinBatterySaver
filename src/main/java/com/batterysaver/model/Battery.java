@@ -9,6 +9,8 @@ public class Battery {
     private boolean criticalFlag;
     private boolean chargingFlag;
     private boolean noBatteryFlag;
+    // SYSTEM_POWER_STATUS.SystemStatusFlag: bit0 = Windows Battery/Energy Saver is ON
+    private boolean batterySaverFlag;
     private boolean acKnown; // has AC state been confirmed (ACLineStatus != 255)?
 
     public int getPercent() { return percent; }
@@ -26,6 +28,8 @@ public class Battery {
     public boolean isChargingFlag() { return chargingFlag; }
     public void setChargingFlag(boolean chargingFlag) { this.chargingFlag = chargingFlag; }
     public boolean isNoBatteryFlag() { return noBatteryFlag; }
+    public boolean isBatterySaverFlag() { return batterySaverFlag; }
+    public void setBatterySaverFlag(boolean batterySaverFlag) { this.batterySaverFlag = batterySaverFlag; }
     public boolean isAcKnown() { return acKnown; }
     public void setAcKnown(boolean acKnown) { this.acKnown = acKnown; }
     public void setNoBatteryFlag(boolean noBatteryFlag) { this.noBatteryFlag = noBatteryFlag; }
