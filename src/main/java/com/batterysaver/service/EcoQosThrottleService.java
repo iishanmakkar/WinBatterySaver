@@ -164,8 +164,13 @@ public class EcoQosThrottleService {
                     SafetyPolicy.Context ctx = new SafetyPolicy.Context(
                             selfPid, selfExe, foregroundPid, foregroundExe, gaming, userExclusions);
 
+                    // Only throttle processes in OUR interactive session (never session-0
+                    // services or another user's session).
+                    boolean sameSession = !sessionKnown || selfSession < 0 || sessionId == selfSession;
+
                     boolean shouldThrottle = nameKnown
                             && pid != SYSTEM_PROCESS_IDLE && pid != SYSTEM_PROCESS_SYSTEM
+                            && sameSession
                             && SafetyPolicy.shouldThrottle(facts, ctx);
 
                     // Unknown-process protection: never throttle what we can't identify.
