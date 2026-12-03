@@ -229,10 +229,14 @@ public class ExpandedView {
         Label acLabel = new Label(); acLabel.setStyle("-fx-font-size: 12px;");
         Label drainLabel = new Label(); drainLabel.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text-muted;");
         batLabel.textProperty().bind(Bindings.createStringBinding(() -> {
+            if (vm.noBatteryProperty().get()) return "No battery";
             int p = vm.batteryPercentProperty().get();
-            return "Battery: " + (p < 0 ? "-" : p + "%");
-        }, vm.batteryPercentProperty()));
-        acLabel.textProperty().bind(Bindings.createStringBinding(() -> vm.acOnlineProperty().get() ? "AC: online" : "AC: offline", vm.acOnlineProperty()));
+            return "Battery: " + (p < 0 ? "unknown" : p + "%");
+        }, vm.batteryPercentProperty(), vm.noBatteryProperty()));
+        acLabel.textProperty().bind(Bindings.createStringBinding(() -> {
+            if (!vm.acKnownProperty().get()) return "AC: unknown";
+            return vm.acOnlineProperty().get() ? "AC: online" : "AC: offline";
+        }, vm.acOnlineProperty(), vm.acKnownProperty()));
         drainLabel.textProperty().bind(vm.drainLabelProperty());
         // Ring binding
         vm.batteryPercentProperty().addListener((o, old, p) -> updateRing(arc, pctLabel, p.intValue()));

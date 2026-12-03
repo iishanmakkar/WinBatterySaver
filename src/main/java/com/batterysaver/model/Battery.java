@@ -9,6 +9,7 @@ public class Battery {
     private boolean criticalFlag;
     private boolean chargingFlag;
     private boolean noBatteryFlag;
+    private boolean acKnown; // has AC state been confirmed (ACLineStatus != 255)?
 
     public int getPercent() { return percent; }
     public void setPercent(int percent) { this.percent = percent; }
@@ -25,5 +26,7 @@ public class Battery {
     public boolean isChargingFlag() { return chargingFlag; }
     public void setChargingFlag(boolean chargingFlag) { this.chargingFlag = chargingFlag; }
     public boolean isNoBatteryFlag() { return noBatteryFlag; }
+    public boolean isAcKnown() { return acKnown; }
+    public void setAcKnown(boolean acKnown) { this.acKnown = acKnown; }
     public void setNoBatteryFlag(boolean noBatteryFlag) { this.noBatteryFlag = noBatteryFlag; }
 }

@@ -24,6 +24,9 @@ public class MainViewModel {
     // Battery
     private final IntegerProperty batteryPercent = new SimpleIntegerProperty(-1);
     private final BooleanProperty acOnline = new SimpleBooleanProperty(false);
+    // Real states: no battery (desktop/AC-only) + whether AC is known (not "unknown").
+    private final BooleanProperty noBattery = new SimpleBooleanProperty(false);
+    private final BooleanProperty acKnown = new SimpleBooleanProperty(false);
     private final BooleanProperty charging = new SimpleBooleanProperty(false);
     private final StringProperty statusLine = new SimpleStringProperty("Checking...");
     private final StringProperty drainLabel = new SimpleStringProperty("");
@@ -262,6 +265,8 @@ public class MainViewModel {
                 final int fPct = pct;
                 final boolean fAc = ac;
                 final boolean fCh = ch;
+                final boolean fNoBattery = b.isNoBatteryFlag();
+                final boolean fAcKnown = b.isAcKnown();
                 // Real-time power plan sync (non-blocking, timeout handled in service)
                 boolean isSaver = false;
                 try {
@@ -334,6 +339,8 @@ public class MainViewModel {
                 Platform.runLater(() -> {
                     batteryPercent.set(fPct);
                     acOnline.set(fAc);
+                    noBattery.set(fNoBattery);
+                    acKnown.set(fAcKnown);
                     charging.set(fCh);
                     statusLine.set(fStatusFinal);
                     drainLabel.set(fDrain);
@@ -504,6 +511,8 @@ public class MainViewModel {
     // Properties
     public IntegerProperty batteryPercentProperty() { return batteryPercent; }
     public BooleanProperty acOnlineProperty() { return acOnline; }
+    public BooleanProperty noBatteryProperty() { return noBattery; }
+    public BooleanProperty acKnownProperty() { return acKnown; }
     public BooleanProperty chargingProperty() { return charging; }
     public StringProperty statusLineProperty() { return statusLine; }
     public StringProperty drainLabelProperty() { return drainLabel; }

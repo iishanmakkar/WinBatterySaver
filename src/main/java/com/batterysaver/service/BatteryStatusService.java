@@ -38,6 +38,9 @@ public class BatteryStatusService {
                     if (acRaw == 1) b.setOnAC(true);
                     else if (acRaw == 0) b.setOnAC(false);
                     else b.setOnAC(lastBattery != null && lastBattery.isOnAC());
+                    // acKnown: ACLineStatus 255 = unknown; keep last known
+                    if (acRaw == 255) b.setAcKnown(lastBattery != null && lastBattery.isAcKnown());
+                    else b.setAcKnown(true);
 
                     if (status.BatteryLifeTime >= 0) {
                         b.setRemainingSeconds(status.BatteryLifeTime);
