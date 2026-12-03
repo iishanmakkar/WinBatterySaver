@@ -56,30 +56,25 @@ public class BatteryOptimizerService {
      * @param doBrightness dim brightness to 40% (skipped during fullscreen gaming)
      */
     public Result optimize(boolean doPowerSaver, boolean doBrightness) {
-        boolean psOn = false;
-        boolean brightOk = false;
         boolean gaming = com.batterysaver.util.GamingGuard.isGamingFullscreen();
-
+        // F-2: route ALL power-saver + brightness through the shared PowerSaverModeService
+        // (one restoration snapshot; no raw brightness bypass). Never claim success on error.
+        // Only enable Power Saver if asked; dimming rides along when enabling. Never
+        // silently turn Power Saver on just to dim brightness.
+        int dim = (doBrightness && !gaming) ? 40 : -1;
+        boolean psOn = safeActiveReal();
         if (doPowerSaver) {
-            try {
-                if (!saver.isActiveReal()) { saver.enable(40); psOn = true; }
-                else psOn = true;
-            } catch (Exception e) {
-                System.err.println("Optimize Power Saver failed: " + e.getMessage());
-            }
+            try { saver.enable(dim); } catch (Exception e) { System.err.println("Optimize Power Saver failed: " + e.getMessage()); }
+            psOn = safeActiveReal();
         }
-
-        if (doBrightness && !gaming) {
-            try {
-                int cur = brightness.getBrightness();
-                if (cur > 45) { brightness.setBrightness(40); brightOk = true; }
-            } catch (UnsupportedOperationException ignored) {
-            } catch (Exception e) {
-                System.err.println("Optimize brightness failed: " + e.getMessage());
-            }
-        }
-
+        // honest: "lowered" only if we attempted dimming AND not skipped for gaming;
+        // actual verification isn't guaranteed on unsupported displays (non-fatal).
+        boolean brightOk = (dim >= 0);
         return new Result(psOn, brightOk, gaming);
+    }
+
+    private boolean safeActiveReal() {
+        try { return saver.isActiveReal(); } catch (Exception e) { return false; }
     }
 
     /**

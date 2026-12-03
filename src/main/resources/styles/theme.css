@@ -3,8 +3,8 @@
     -fx-font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
     -fx-font-size: 12px;
     -fx-text-fill: -wbs-text;
-    -fx-faint-focus-color: transparent;
-    -fx-focus-color: transparent;
+    -fx-faint-focus-color: -wbs-accent;
+    -fx-focus-color: -wbs-accent;
 }
 
 .label {
@@ -216,8 +216,10 @@
     -fx-background-color: derive(-wbs-card-bg, 8%);
 }
 .table-row-cell:selected {
-    -fx-background-color: derive(-wbs-accent, 70%);
+    -fx-background-color: -wbs-card-bg;
+    -fx-border-color: -wbs-accent;
 }
+.table-row-cell:selected .table-cell, .table-row-cell:selected .text { -fx-text-fill: -wbs-text; }
 .table-cell {
     -fx-text-fill: -wbs-text;
     -fx-alignment: CENTER-LEFT;
@@ -304,3 +306,15 @@
 .history-chart .axis-label {
     -fx-text-fill: -wbs-text-muted;
 }
+
+/* Visible keyboard focus for accessibility (WCAG 2.4.7) */
+.button:focused, .toggle-button:focused, .hyperlink:focused,
+.check-box:focused, .radio-button:focused, .combo-box:focused,
+.text-field:focused, .spinner:focused, .slider:focused,
+.tab:focused, .list-cell:focused, .table-row-cell:focused, .table-cell:focused,
+.titlebar-btn:focused, .secondary-btn:focused, .primary-btn:focused {
+    -fx-effect: dropshadow(gaussian, -wbs-accent, 6, 0.4, 0, 0);
+    -fx-border-color: -wbs-accent;
+}
+.button:focused { -fx-border-width: 1; }
+.table-row-cell:focused { -fx-border-color: -wbs-accent; -fx-border-width: 0 0 1 0; }

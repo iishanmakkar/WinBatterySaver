@@ -177,10 +177,9 @@ public class MainViewModel {
                         : "Battery stable in last hour";
                 String drain;
                 String fStatus;
-                if (ac && ch && pct >= 0) {
-                    if (pct >= 98) fStatus = "Fully charged";
-                    else fStatus = "Charging";
-                    drain = pct >= 0 ? "Charging" : "";
+                if (ac && pct >= 100) { fStatus = "Fully charged"; drain = "Fully charged"; }
+                else if (ac && ch && pct >= 0) {
+                    fStatus = "Charging"; drain = "Charging";
                 } else {
                     if (drained > 0) {
                         fStatus = "Draining " + drained + "%/hr";
@@ -422,6 +421,8 @@ public class MainViewModel {
     }
 
     public void refreshHealth() {
+        // Preview/screenshot mode: never run `powercfg /batteryreport`; keep sample data.
+        if (preview) { healthLoading.set(false); return; }
         Platform.runLater(() -> {
             if (healthLoading.get()) return;
             healthLoading.set(true);

@@ -274,7 +274,7 @@ public class ExpandedView {
         VBox ecoCard = new VBox(8);
         ecoCard.getStyleClass().add("card");
         ecoCard.setPadding(new Insets(12));
-        Label ecoTitle = new Label("âš¡ EnergyStar EcoQoS Background Throttling");
+        Label ecoTitle = new Label("EnergyStar EcoQoS Background Throttling");
         ecoTitle.getStyleClass().add("card-title");
         Label ecoDesc = new Label("Automatically throttles background applications to Windows Efficiency Mode (green leaf in Task Manager) when they lose focus.");
         ecoDesc.setWrapText(true);
@@ -359,7 +359,7 @@ public class ExpandedView {
                 Platform.runLater(() -> {
                     optBtn.setDisable(false);
                     optBtn.setText("Optimize Now - Save Battery");
-                    optResult.setText(r.summary() + " | " + optimizer.topDrainerSuggestion() + " | Battery drain dropping.");
+                    optResult.setText(r.summary() + " | " + optimizer.topDrainerSuggestion());
                     // No toggle here: optimize() already enabled Power Saver; the VM poller
                     // picks up the real plan state within 5s. Toggling would immediately undo it.
                     refreshChart();
@@ -516,11 +516,11 @@ public class ExpandedView {
         tipsCard.setPadding(new Insets(10));
         Label tipsTitle = new Label("How to Improve Battery Health");
         tipsTitle.getStyleClass().add("card-title");
-        Label t1 = new Label("â€¢ Keep charge 20-80% (set limit 80% in Settings) - avoids stress, doubles cycle life vs 0-100%");
-        Label t2 = new Label("â€¢ Avoid heat >35C - heat is #1 killer (don't game on cushion, keep vents clear)");
-        Label t3 = new Label("â€¢ Calibrate monthly: charge to 100%, discharge to 5%, then full charge - fixes % estimation");
-        Label t4 = new Label("â€¢ When unplugged, WBS auto-enables Power Saver + dims to 40% - saves ~15% drain");
-        Label t5 = new Label("â€¢ EnergyStar EcoQoS automatically throttles background apps - saves 15-30% battery");
+        Label t1 = new Label("• Keep charge 20-80% (set limit 80% in Settings) - avoids stress, helps extend cycle life vs 0-100%");
+        Label t2 = new Label("• Avoid heat >35°C - heat is #1 killer (don't game on cushion, keep vents clear)");
+        Label t3 = new Label("• Calibrate monthly: charge to 100%, discharge to 5%, then full charge - can fix % estimation");
+        Label t4 = new Label("• When unplugged, WBS auto-enables Power Saver + dims to 40%");
+        Label t5 = new Label("• EnergyStar EcoQoS automatically throttles background apps ");
         for (Label l : new Label[]{t1,t2,t3,t4,t5}) { l.setWrapText(true); l.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text;"); }
         tipsCard.getChildren().addAll(tipsTitle, t1, t2, t3, t4, t5);
 
@@ -873,7 +873,7 @@ public class ExpandedView {
                 try { Desktop.getDesktop().browse(URI.create("https://github.com/" + slug + "/releases/latest")); } catch (Exception ignored) {}
             }
         });
-        checkRow.getChildren().addAll(checkNowBtn, curVer, checkStatus, releasesLink);
+        checkRow.getChildren().addAll(checkNowBtn, checkStatus, releasesLink);
 
         checkNowBtn.setOnAction(e -> {
             String slug = repoField.getText().trim();
@@ -1044,7 +1044,10 @@ public class ExpandedView {
         closeBtn.setOnAction(e-> { if(onCloseToTray!=null) onCloseToTray.run(); });
 
         box.getChildren().addAll(title, ver, new Separator(), desc, linkRow, issues, lic, closeBtn);
-        tab.setContent(new ScrollPane(box));
+        ScrollPane aboutScroll = new ScrollPane(box);
+        aboutScroll.setFitToWidth(true);
+        aboutScroll.setStyle("-fx-background: transparent; -fx-background-color: transparent;");
+        tab.setContent(aboutScroll);
         return tab;
     }
 

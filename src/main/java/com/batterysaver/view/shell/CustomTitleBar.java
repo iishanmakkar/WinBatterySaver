@@ -88,7 +88,6 @@ public class CustomTitleBar extends HBox {
     private Button createBtn(String text, String cls) {
         Button b = new Button(text);
         b.getStyleClass().addAll("titlebar-btn", cls);
-        b.setFocusTraversable(false);
         // Big like real Windows 11 - 45x32 hit target, not tiny 28x22
         b.setMinSize(45, 32);
         b.setPrefSize(45, 32);
