@@ -67,6 +67,8 @@ public class MainViewModel {
     private final ModernStandbyService modernStandbyService;
     private final PowerPlanService powerPlanService;
     private final EcoQosThrottleService ecoQosThrottleService;
+    private final WakeLockService wakeLockService = new WakeLockService();
+    private final StringProperty wakeLockNote = new SimpleStringProperty("");
 
     private ScheduledExecutorService poller;
     // AC transition tracking - baseline is unknown until the first poll, so launching
@@ -513,6 +515,23 @@ public class MainViewModel {
     public BooleanProperty acOnlineProperty() { return acOnline; }
     public BooleanProperty noBatteryProperty() { return noBattery; }
     public BooleanProperty acKnownProperty() { return acKnown; }
+    public StringProperty wakeLockNoteProperty() { return wakeLockNote; }
+
+    /** Read-only: what is keeping the system awake (powercfg /requests). Never changes anything. */
+    public void refreshWakeLocks() {
+        Thread t = new Thread(() -> {
+            try {
+                WakeLockService.WakeReport r = wakeLockService.report();
+                String secs = String.join(", ", wakeLockService.sectionsWithRequests());
+                String msg = r.available()
+                        ? (secs.isEmpty() ? "No active wake requests." : "Active wake requests in: " + secs + ". " + r.note())
+                        : r.note();
+                Platform.runLater(() -> wakeLockNote.set(msg));
+            } catch (Exception ignored) {}
+        }, "wakelock-refresh");
+        t.setDaemon(true);
+        t.start();
+    }
     public BooleanProperty chargingProperty() { return charging; }
     public StringProperty statusLineProperty() { return statusLine; }
     public StringProperty drainLabelProperty() { return drainLabel; }

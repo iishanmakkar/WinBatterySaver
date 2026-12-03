@@ -560,7 +560,25 @@ public class ExpandedView {
         vm.healthPercentProperty().addListener((o, old, hp) -> updateHBar.run());
         liveHealthCard.widthProperty().addListener((o, old, w) -> updateHBar.run());
 
-        box.getChildren().addAll(title, healthLabel, detailCard, liveHealthCard, standby, tipsCard, btnRow);
+        // Wake-lock diagnostics (read-only): why battery drains / won't sleep well.
+        VBox wakeCard = new VBox(6);
+        wakeCard.getStyleClass().add("card");
+        wakeCard.setPadding(new Insets(10));
+        Label wakeTitle = new Label("What's keeping your PC awake?");
+        wakeTitle.getStyleClass().add("card-title");
+        Label wakeNote = new Label();
+        wakeNote.textProperty().bind(vm.wakeLockNoteProperty());
+        wakeNote.setWrapText(true);
+        wakeNote.setStyle("-fx-font-size: 11px;");
+        Button wakeRefresh = new Button("Check wake requests");
+        wakeRefresh.getStyleClass().add("secondary-btn");
+        wakeRefresh.setOnAction(e -> vm.refreshWakeLocks());
+        Label wakeHint = new Label("Read-only `powercfg /requests`. WBS never forces apps to release wake locks. (May need Administrator.)");
+        wakeHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); wakeHint.setWrapText(true);
+        wakeCard.getChildren().addAll(wakeTitle, wakeNote, wakeRefresh, wakeHint);
+        vm.refreshWakeLocks();
+
+        box.getChildren().addAll(title, healthLabel, detailCard, liveHealthCard, standby, tipsCard, btnRow, wakeCard);
 
         ScrollPane sp = new ScrollPane(box);
         sp.setFitToWidth(true);
