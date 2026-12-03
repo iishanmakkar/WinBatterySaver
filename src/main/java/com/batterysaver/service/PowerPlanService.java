@@ -97,8 +97,8 @@ public class PowerPlanService {
             String list = getListOutputCached();
             if (list != null) {
                 for (String line : list.split("\n")) {
-                    if (line.toLowerCase().contains(guid.toLowerCase())
-                            && (line.toLowerCase().contains("saver") || line.toLowerCase().contains("eco"))) {
+                    if (line.toLowerCase(java.util.Locale.ROOT).contains(guid.toLowerCase(java.util.Locale.ROOT))
+                            && (line.toLowerCase(java.util.Locale.ROOT).contains("saver") || line.toLowerCase(java.util.Locale.ROOT).contains("eco"))) {
                         return true;
                     }
                 }
@@ -147,7 +147,7 @@ public class PowerPlanService {
             String list = getListOutputCached();
             if (list == null) return null;
             for (String line : list.split("\n")) {
-                String lower = line.toLowerCase();
+                String lower = line.toLowerCase(java.util.Locale.ROOT);
                 if (lower.contains("saver") || lower.contains("eco")) {
                     Matcher m = Pattern.compile("([0-9a-fA-F-]{36})").matcher(line);
                     if (m.find()) return m.group(1);

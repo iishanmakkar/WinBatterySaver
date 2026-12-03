@@ -45,6 +45,7 @@ public class Main extends Application {
     private ScheduledExecutorService historyPoller;
 
     private boolean minimizedArg = false;
+    private final java.util.concurrent.atomic.AtomicBoolean shutdownOnce = new java.util.concurrent.atomic.AtomicBoolean(false);
     private boolean firstCloseToTray = true;
     private Stage expandedStage;
 
@@ -393,6 +394,7 @@ public class Main extends Application {
     /** Single central shutdown path - must un-throttle everything we touched
      *  (EcoQoS persists after our exit, so stop() is mandatory, not optional). */
     private void shutdownServices() {
+        if (!shutdownOnce.compareAndSet(false, true)) return; // idempotent: doExit + stop + shutdown hook
         try { if (viewModel != null) viewModel.stop(); } catch (Exception ignored) {}
         try { if (ecoQosThrottleService != null) ecoQosThrottleService.stop(); } catch (Exception ignored) {}
         try { if (hotkeyService != null) hotkeyService.unregister(); } catch (Exception ignored) {}

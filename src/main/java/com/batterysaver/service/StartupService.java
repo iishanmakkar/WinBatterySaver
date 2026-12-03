@@ -43,6 +43,7 @@ public class StartupService {
 
     public void disable() {
         for (String value : new String[]{VALUE, LEGACY_VALUE}) {
+            removeApprovalFlag(value);
             try {
                 if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, value)) {
                     Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, value);

@@ -1,5 +1,7 @@
 package com.batterysaver.util;
 
+import java.util.Locale;
+
 /**
  * Extracts the bare, lowercased executable name from a command line or full
  * path, with arguments stripped. Shared so the throttling engine, the process
@@ -31,7 +33,7 @@ public final class ExeName {
             // Unquoted: the exe ends at ".exe" (or ".com"/".bat"/".cmd"/".scr") followed
             // by whitespace/quote/end. A naive first-space split turns "C:\Program Files\..."
             // into "program".
-            String lower = s.toLowerCase();
+            String lower = s.toLowerCase(Locale.ROOT);
             int extEnd = findExtensionEnd(lower, s);
             if (extEnd >= 0) {
                 s = s.substring(0, extEnd);
@@ -44,7 +46,7 @@ public final class ExeName {
         }
         int slash = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
         String name = slash >= 0 ? s.substring(slash + 1) : s;
-        return name.toLowerCase().trim();
+        return name.toLowerCase(Locale.ROOT).trim();
     }
 
     private static final String[] EXTS = {".exe", ".com", ".bat", ".cmd", ".scr"};
