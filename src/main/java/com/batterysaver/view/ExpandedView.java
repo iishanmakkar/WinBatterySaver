@@ -573,9 +573,28 @@ public class ExpandedView {
         Button wakeRefresh = new Button("Check wake requests");
         wakeRefresh.getStyleClass().add("secondary-btn");
         wakeRefresh.setOnAction(e -> vm.refreshWakeLocks());
+        // Deep, real Cause Finder - nothing fabricated.
+        Button causeBtn = new Button("Find what's draining my battery");
+        causeBtn.getStyleClass().add("primary-btn");
+        causeBtn.setMaxWidth(Double.MAX_VALUE);
+        Label causeOut = new Label();
+        causeOut.setWrapText(true);
+        causeOut.setStyle("-fx-font-size: 10px;");
+        causeBtn.setOnAction(e -> {
+            causeBtn.setDisable(true);
+            causeOut.setText("Analyzing real battery + CPU + wake diagnostics…");
+            Thread t = new Thread(() -> {
+                String summary;
+                try { summary = summarizeCauses(vm.findCauses()); }
+                catch (Throwable th) { summary = "Cause finder unavailable: " + th.getMessage(); }
+                final String s = summary;
+                Platform.runLater(() -> { causeOut.setText(s); causeBtn.setDisable(false); });
+            }, "cause-finder");
+            t.setDaemon(true); t.start();
+        });
         Label wakeHint = new Label("Read-only `powercfg /requests`. WBS never forces apps to release wake locks. (May need Administrator.)");
         wakeHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); wakeHint.setWrapText(true);
-        wakeCard.getChildren().addAll(wakeTitle, wakeNote, wakeRefresh, wakeHint);
+        wakeCard.getChildren().addAll(wakeTitle, wakeNote, wakeRefresh, causeBtn, causeOut, wakeHint);
         vm.refreshWakeLocks();
 
         box.getChildren().addAll(title, healthLabel, detailCard, liveHealthCard, standby, tipsCard, btnRow, wakeCard);
@@ -1074,6 +1093,30 @@ public class ExpandedView {
     }
 
     public Stage getStage() { return stage; }
+
+    /** Real, honest summary of a CauseReport. No fabricated data. */
+    private static String summarizeCauses(com.batterysaver.service.CauseFinderService.CauseReport r) {
+        if (r == null) return "No data.";
+        StringBuilder sb = new StringBuilder();
+        sb.append(r.noBattery() ? "No battery (AC-only)." : "Battery: " + (r.batteryPercent() < 0 ? "unknown" : r.batteryPercent() + "%"));
+        sb.append(r.acKnown() ? (r.onAc() ? " | AC online" : " | on battery") : " | AC unknown");
+        if (r.charging()) sb.append(" | charging");
+        if (r.batterySaverOn()) sb.append(" | Windows Battery Saver ON");
+        sb.append("\nDrained last hour (real WBS samples): ").append(r.drainedInLastHour()).append("% | ").append(r.trend());
+        if (!r.topCpu().isEmpty()) {
+            sb.append("\nTop CPU (real; CPU != power):");
+            int i = 0;
+            for (java.util.Map.Entry<String, Double> e : r.topCpu()) {
+                sb.append("\n  - ").append(e.getKey()).append(" ").append(String.format("%.1f", e.getValue())).append("%");
+                if (++i >= 5) break;
+            }
+        }
+        if (!r.wakeSections().isEmpty()) sb.append("\nWake requests in: ").append(String.join(", ", r.wakeSections()));
+        if (r.health() != null) sb.append("\nBattery health: ").append(String.format("%.0f", r.health().healthPercent())).append("% | cycles ").append(r.health().cycleCount());
+        sb.append("\nModern Standby: ").append(r.modernStandby() ? "S0" : "S3/unknown");
+        for (String n : r.notes()) sb.append("\n· ").append(n);
+        return sb.toString();
+    }
 
     /**
      * Reads an editable integer Spinner safely: typed text is only parsed on

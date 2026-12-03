@@ -117,6 +117,7 @@ public class PowerSaverModeService {
         brightnessChanged = false;
     }
 
+    public boolean isBrightnessChanged() { return brightnessChanged; }
     public boolean isActive() { return active || isActiveReal(); }
 
     public boolean isActiveReal() {

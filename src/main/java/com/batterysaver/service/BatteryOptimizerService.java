@@ -69,7 +69,7 @@ public class BatteryOptimizerService {
         }
         // honest: "lowered" only if we attempted dimming AND not skipped for gaming;
         // actual verification isn't guaranteed on unsupported displays (non-fatal).
-        boolean brightOk = (dim >= 0);
+        boolean brightOk = (dim >= 0) && saver.isBrightnessChanged();
         return new Result(psOn, brightOk, gaming);
     }
 

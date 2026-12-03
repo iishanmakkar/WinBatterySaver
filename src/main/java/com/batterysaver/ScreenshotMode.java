@@ -21,7 +21,7 @@ import java.nio.file.Path;
 /**
  * Preview + screenshot harness.
  *
- * {@code --screenshot <dir>}: build the REAL UI with SAMPLE data, exercise every
+ * {@code --screenshot <dir>}: build the REAL UI with NO power changes and NO fabricated data, exercise every
  * tab, render each to a PNG, then exit. It never constructs a polling
  * view-model, never touches power plans / brightness / process throttling, never
  * registers autostart, never phones home, and never kills anything. Used to
@@ -57,28 +57,9 @@ public final class ScreenshotMode {
                 cfg.autoStart = false;           // never touch autostart
 
                 MainViewModel vm = MainViewModel.forPreview(cfg);
-                // sample, representative data
-                vm.batteryPercentProperty().set(67);
-                vm.acOnlineProperty().set(false);
-                vm.chargingProperty().set(false);
-                vm.statusLineProperty().set("Draining 4%/hr - 9h 30m left");
-                vm.drainLabelProperty().set("Draining 4%/hr - 9h 30m left");
-                vm.timeRemainingProperty().set("9h 30m");
-                vm.healthPercentProperty().set(88);
-                vm.healthShortProperty().set("Health: 88% | Cycles 142");
-                vm.healthTextProperty().set("Health: 88% | Design 52000 mWh / Full 45760 mWh | Cycles 142");
-                vm.healthDetailProperty().set("Design capacity: 52000 mWh\nFull charge capacity: 45760 mWh\nHealth: 88%\nCycle count: 142");
-                vm.standbyNoteProperty().set("Modern Standby (S0 Low Power Idle) detected.");
-                vm.throttledCountProperty().set(0);
-                vm.getProcessRows().addAll(
-                        new MainViewModel.ProcessRow("chrome.exe", 12.4),
-                        new MainViewModel.ProcessRow("msedge.exe", 5.1),
-                        new MainViewModel.ProcessRow("spotify.exe", 2.0),
-                        new MainViewModel.ProcessRow("onedrive.exe", 0.6),
-                        new MainViewModel.ProcessRow("discord.exe", 0.3));
 
                 BatteryHistoryService hist = new BatteryHistoryService(Files.createTempDirectory("wbs-shot").resolve("history.csv"));
-                seedSampleHistory(hist);
+                // no fabricated data; temp history starts empty
                 ExpandedView view = new ExpandedView(vm, hist, new BatteryHealthService(),
                         () -> {}, () -> {}, () -> {}, () -> {});
                 Stage stage = view.createStage();
@@ -135,10 +116,6 @@ public final class ScreenshotMode {
             return "screenshots";
         }
 
-        private static void seedSampleHistory(BatteryHistoryService hist) {
-            long base = System.currentTimeMillis() - 2L * 60 * 60 * 1000;
-            // can't append with custom timestamps via API; just append current samples
-            for (int i = 0; i < 8; i++) hist.append(80 - i, false);
-        }
+        // removed: no sample data is injected (100% real, nothing fabricated)
     }
 }

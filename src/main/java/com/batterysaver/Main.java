@@ -416,7 +416,7 @@ public class Main extends Application {
     }
 
     public static void main(String[] args) {
-        // Preview / screenshot harness: render real UI with sample data, change nothing.
+        // Preview / screenshot harness: render real UI, change nothing, no fabricated data.
         if (ScreenshotMode.requested(args)) { ScreenshotMode.launch(args); return; }
         // Last-ditch: on JVM shutdown, restore anything we changed on the OS.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {

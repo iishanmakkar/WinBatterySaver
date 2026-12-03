@@ -68,6 +68,7 @@ public class MainViewModel {
     private final PowerPlanService powerPlanService;
     private final EcoQosThrottleService ecoQosThrottleService;
     private final WakeLockService wakeLockService = new WakeLockService();
+    private final CauseFinderService causeFinder;
     private final StringProperty wakeLockNote = new SimpleStringProperty("");
 
     private ScheduledExecutorService poller;
@@ -92,7 +93,7 @@ public class MainViewModel {
     private volatile Consumer<String> autoSaverListener;
     // Serializes togglePowerSaver executions (button double-clicks, hotkey + poller).
     private final AtomicBoolean toggleInFlight = new AtomicBoolean(false);
-    // Preview/screenshot mode: no polling, no power reads, no OS changes, sample data.
+    // Preview/screenshot mode: no polling, no power reads, no OS changes, NO fabricated data.
     private volatile boolean preview = false;
 
     public MainViewModel(SettingsService.Config cfg,
@@ -119,6 +120,7 @@ public class MainViewModel {
         this.modernStandbyService = standbyService;
         this.powerPlanService = powerSaverService.getPowerPlanService();
         this.ecoQosThrottleService = ecoQosThrottleService != null ? ecoQosThrottleService : new EcoQosThrottleService();
+        this.causeFinder = new CauseFinderService(historyService);
         // Runtime EcoQoS master switch starts from the SAVED setting - a user who
         // disabled EcoQoS must not get throttling back after a restart
         this.ecoQosEnabled.set(cfg.ecoQosEnabled);
@@ -430,7 +432,7 @@ public class MainViewModel {
     }
 
     public void refreshHealth() {
-        // Preview/screenshot mode: never run `powercfg /batteryreport`; keep sample data.
+        // Preview/screenshot mode: never run `powercfg /batteryreport`.
         if (preview) { healthLoading.set(false); return; }
         Platform.runLater(() -> {
             if (healthLoading.get()) return;
@@ -517,6 +519,13 @@ public class MainViewModel {
     public BooleanProperty acKnownProperty() { return acKnown; }
     public StringProperty wakeLockNoteProperty() { return wakeLockNote; }
 
+    /** Deep, real cause finder. Nothing fabricated. */
+    public CauseFinderService.CauseReport findCauses() {
+        return causeFinder.findCauses();
+    }
+
+    /** Run `powercfg /energy` once (read-only, temp deleted, NOT auto). Returns raw HTML or null. */
+    public String runEnergyReportOnce() { return causeFinder.runEnergyReportOnce(); }
     /** Read-only: what is keeping the system awake (powercfg /requests). Never changes anything. */
     public void refreshWakeLocks() {
         Thread t = new Thread(() -> {
