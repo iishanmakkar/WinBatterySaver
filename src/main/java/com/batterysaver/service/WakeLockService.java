@@ -48,7 +48,9 @@ public class WakeLockService {
     /** Best-effort read-only wake report. Never blocks; safe. */
     public WakeReport report() {
         String req = powerRequests();
-        boolean available = req != null && !req.isBlank();
+        boolean available = req != null && !req.isBlank()
+                && !req.toLowerCase(java.util.Locale.ROOT).contains("requires administrator")
+                && !req.toLowerCase(java.util.Locale.ROOT).contains("elevated");
         String note = available
                 ? "These are apps/drivers asking Windows to stay awake. Closing or reconfiguring them saves sleep drain."
                 : "No wake requests detected, or `powercfg /requests` needs Administrator.";
