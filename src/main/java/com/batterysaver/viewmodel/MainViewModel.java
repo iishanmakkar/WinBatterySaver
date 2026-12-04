@@ -27,6 +27,8 @@ public class MainViewModel {
     // Real states: no battery (desktop/AC-only) + whether AC is known (not "unknown").
     private final BooleanProperty noBattery = new SimpleBooleanProperty(false);
     private final BooleanProperty acKnown = new SimpleBooleanProperty(false);
+    /** Windows' own Battery/Energy Saver status, independent of WBS's Power Saver plan. */
+    private final BooleanProperty windowsBatterySaverOn = new SimpleBooleanProperty(false);
     private final BooleanProperty charging = new SimpleBooleanProperty(false);
     private final StringProperty statusLine = new SimpleStringProperty("Checking...");
     private final StringProperty drainLabel = new SimpleStringProperty("");
@@ -274,6 +276,7 @@ public class MainViewModel {
                 final boolean fCh = ch;
                 final boolean fNoBattery = b.isNoBatteryFlag();
                 final boolean fAcKnown = b.isAcKnown();
+                final boolean fWindowsBatterySaver = b.isBatterySaverFlag();
                 // Real-time power plan sync (non-blocking, timeout handled in service)
                 boolean isSaver = false;
                 try {
@@ -350,6 +353,7 @@ public class MainViewModel {
                     acOnline.set(fAc);
                     noBattery.set(fNoBattery);
                     acKnown.set(fAcKnown);
+                    windowsBatterySaverOn.set(fWindowsBatterySaver);
                     charging.set(fCh);
                     statusLine.set(fStatusFinal);
                     drainLabel.set(fDrain);
@@ -524,6 +528,7 @@ public class MainViewModel {
     public BooleanProperty acOnlineProperty() { return acOnline; }
     public BooleanProperty noBatteryProperty() { return noBattery; }
     public BooleanProperty acKnownProperty() { return acKnown; }
+    public BooleanProperty windowsBatterySaverOnProperty() { return windowsBatterySaverOn; }
     public StringProperty wakeLockNoteProperty() { return wakeLockNote; }
 
     /** Deep, real cause finder. Nothing fabricated. */

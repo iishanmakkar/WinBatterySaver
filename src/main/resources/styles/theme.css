@@ -49,9 +49,9 @@
 /* Cards */
 .card {
     -fx-background-color: -wbs-card-bg;
-    -fx-background-radius: 10;
+    -fx-background-radius: 12;
     -fx-border-color: -wbs-border;
-    -fx-border-radius: 10;
+    -fx-border-radius: 12;
     -fx-border-width: 1;
 }
 .card-title {
@@ -323,3 +323,21 @@
     -fx-text-fill: -wbs-text;
     -fx-prompt-text-fill: -wbs-text-muted;
 }
+
+/* Pacekiln premium polish (2026) */
+.premium-card { -fx-background-color: -wbs-card-bg; -fx-background-radius: 14; -fx-border-color: -wbs-border; -fx-border-radius: 14; -fx-padding: 16 18; }
+.premium-hero { -fx-background-color: -wbs-card-bg; -fx-background-radius: 16; -fx-border-color: derive(-wbs-accent, 35%); -fx-border-radius: 16; -fx-padding: 18 22; }
+.hero-title { -fx-font-size: 19px; -fx-font-weight: 800; -fx-text-fill: -wbs-text; }
+.hero-sub { -fx-font-size: 11px; -fx-text-fill: -wbs-text-muted; }
+.section-title { -fx-font-size: 12px; -fx-font-weight: 800; -fx-text-fill: -wbs-text-muted; }
+.badge { -fx-background-color: derive(-wbs-card-bg, 12%); -fx-background-radius: 999px; -fx-border-color: -wbs-border; -fx-border-radius: 999px; -fx-padding: 4 10; -fx-font-size: 9px; -fx-font-weight: 800; -fx-text-fill: -wbs-text-muted; }
+.button.state-on { -fx-background-color: -wbs-accent-good; -fx-text-fill: -wbs-accent-good-text; -fx-border-color: transparent; }
+.button.state-on:hover { -fx-background-color: derive(-wbs-accent-good, -10%); }
+.badge-good { -fx-background-color: derive(-wbs-accent-good, 55%); -fx-text-fill: derive(-wbs-accent-good, -40%); }
+.badge-warn { -fx-background-color: derive(-wbs-accent-warn, 55%); -fx-text-fill: derive(-wbs-accent-warn, -30%); }
+.badge-info { -fx-background-color: derive(-wbs-accent, 72%); -fx-text-fill: derive(-wbs-accent, -15%); }
+.stat-chip { -fx-background-color: derive(-wbs-card-bg, 12%); -fx-background-radius: 10; -fx-border-color: -wbs-border; -fx-border-radius: 10; -fx-padding: 6 12; }
+.stat-chip-label { -fx-font-size: 9px; -fx-text-fill: -wbs-text-muted; }
+.stat-chip-value { -fx-font-size: 14px; -fx-font-weight: 800; -fx-text-fill: -wbs-text; }
+.primary-btn { -fx-background-radius: 8; }
+.wbs-tabs .tab:focused { -fx-border-color: -wbs-accent; -fx-border-width: 0 0 2 0; }

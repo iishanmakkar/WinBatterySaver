@@ -163,13 +163,11 @@ public class ExpandedView {
             }
         });
 
-        // Own-overhead: track visibility. When hidden in tray, stop UI-only work
-        // (process list) and pause process CPU sampling. Also pause rendering.
-        stage.showingProperty().addListener((o, was, is) -> {
-            boolean showing = Boolean.TRUE.equals(is);
-            vm.setWindowVisible(showing);
-        });
-        vm.setWindowVisible(stage.isShowing());
+        // Own-overhead: pause process sampling when hidden in tray OR minimized.
+        Runnable updateWindowActivity = () -> vm.setWindowVisible(stage.isShowing() && !stage.isIconified());
+        stage.showingProperty().addListener((o, was, is) -> updateWindowActivity.run());
+        stage.iconifiedProperty().addListener((o, was, is) -> updateWindowActivity.run());
+        updateWindowActivity.run();
 
         return stage;
     }
@@ -205,10 +203,12 @@ public class ExpandedView {
 
         // Large battery ring 72x72
         StackPane ringPane = new StackPane();
-        ringPane.setPrefSize(72, 72); ringPane.setMinSize(72, 72); ringPane.setMaxSize(72, 72);
-        Circle track = new Circle(30); track.getStyleClass().add("battery-ring-track"); track.setFill(Color.TRANSPARENT); track.setStrokeWidth(6);
-        Arc arc = new Arc(0,0,30,30,90,0); arc.setType(ArcType.OPEN); arc.setFill(Color.TRANSPARENT); arc.setStrokeWidth(6); arc.getStyleClass().add("battery-ring-high"); arc.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+        ringPane.setPrefSize(84, 84); ringPane.setMinSize(84, 84); ringPane.setMaxSize(84, 84);
+        Circle track = new Circle(35); track.getStyleClass().add("battery-ring-track"); track.setFill(Color.TRANSPARENT); track.setStrokeWidth(7);
+        Arc arc = new Arc(0,0,35,35,90,0); arc.setType(ArcType.OPEN); arc.setFill(Color.TRANSPARENT); arc.setStrokeWidth(7); arc.getStyleClass().add("battery-ring-high"); arc.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
         Label pctLabel = new Label("--");
+        pctLabel.setAccessibleText("Battery percentage");
+        pctLabel.setAccessibleHelp("Shows the real Windows battery reading; unknown is shown as dashes.");
         pctLabel.getStyleClass().add("status-pct"); pctLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
         StackPane arcStack = new StackPane(track, arc, pctLabel);
         ringPane.getChildren().add(arcStack);
@@ -217,6 +217,20 @@ public class ExpandedView {
         stats.setAlignment(Pos.CENTER_LEFT);
         Label batLabel = new Label(); batLabel.getStyleClass().add("card-title");
         Label acLabel = new Label(); acLabel.setStyle("-fx-font-size: 12px;");
+        Label energySaverLabel = new Label(); energySaverLabel.getStyleClass().add("muted");
+        energySaverLabel.textProperty().bind(Bindings.createStringBinding(() -> {
+            if (vm.noBatteryProperty().get()) return "Windows Energy Saver: unavailable (no battery)";
+            if (!vm.acKnownProperty().get() || vm.batteryPercentProperty().get() < 0) return "Windows Energy Saver: unknown";
+            return "Windows Energy Saver: " + (vm.windowsBatterySaverOnProperty().get() ? "On" : "Off");
+        }, vm.windowsBatterySaverOnProperty(), vm.noBatteryProperty(), vm.acKnownProperty(), vm.batteryPercentProperty()));
+        Label runtimeLabel = new Label(); runtimeLabel.getStyleClass().add("muted");
+        runtimeLabel.textProperty().bind(Bindings.createStringBinding(() -> {
+            String remaining = vm.timeRemainingProperty().get();
+            if (vm.noBatteryProperty().get() || !vm.acKnownProperty().get() || vm.acOnlineProperty().get() || remaining == null || remaining.isBlank()) return "";
+            return "Windows estimate: " + remaining + " remaining";
+        }, vm.timeRemainingProperty(), vm.noBatteryProperty(), vm.acKnownProperty(), vm.acOnlineProperty()));
+        runtimeLabel.managedProperty().bind(runtimeLabel.textProperty().isNotEmpty());
+        runtimeLabel.visibleProperty().bind(runtimeLabel.managedProperty());
         Label drainLabel = new Label(); drainLabel.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text-muted;");
         batLabel.textProperty().bind(Bindings.createStringBinding(() -> {
             if (vm.noBatteryProperty().get()) return "No battery";
@@ -237,14 +251,15 @@ public class ExpandedView {
         Button saverBtn = new Button("Power Saver");
         saverBtn.setMinWidth(130);
         saverBtn.getStyleClass().add("primary-btn");
+        saverBtn.setAccessibleHelp("Toggle the Windows Power Saver plan. WBS restores the previous plan when disabled.");
         // Update visually based on state
         Runnable updateSaverBtn = () -> {
             if (vm.powerSaverOnProperty().get()) {
-                saverBtn.setText("Power Saver (ON)");
-                saverBtn.setStyle("-fx-background-color: -wbs-accent-good; -fx-text-fill: black; -fx-font-weight: bold;");
+                saverBtn.setText("Power Saver ON");
+                if (!saverBtn.getStyleClass().contains("state-on")) saverBtn.getStyleClass().add("state-on");
             } else {
-                saverBtn.setText("Power Saver (OFF)");
-                saverBtn.setStyle(""); // reset to default primary-btn
+                saverBtn.setText("Enable Power Saver");
+                saverBtn.getStyleClass().remove("state-on");
             }
         };
         vm.powerSaverOnProperty().addListener((o, old, v) -> updateSaverBtn.run());
@@ -256,21 +271,35 @@ public class ExpandedView {
             vm.togglePowerSaver();
         });
 
-        stats.getChildren().addAll(batLabel, acLabel, drainLabel, saverBtn);
+        stats.getChildren().addAll(batLabel, acLabel, energySaverLabel, runtimeLabel, drainLabel, saverBtn);
         top.getChildren().addAll(ringPane, stats);
 
-        // Card wrapper for top
-        VBox topCard = new VBox(top);
-        topCard.getStyleClass().add("card");
-        topCard.setPadding(new Insets(12));
+        // Battery hero: clear state first, details + action second.
+        Label heroTitle = new Label("BATTERY OVERVIEW");
+        heroTitle.getStyleClass().add("hero-title");
+        Label heroBadge = new Label();
+        heroBadge.getStyleClass().add("badge");
+        heroBadge.textProperty().bind(Bindings.createStringBinding(() -> {
+            if (vm.noBatteryProperty().get()) return "AC-ONLY DEVICE";
+            if (!vm.acKnownProperty().get()) return "CHECKING POWER";
+            if (vm.chargingProperty().get()) return "CHARGING";
+            return vm.acOnlineProperty().get() ? "PLUGGED IN" : "ON BATTERY";
+        }, vm.noBatteryProperty(), vm.acKnownProperty(), vm.chargingProperty(), vm.acOnlineProperty()));
+        HBox heroHeader = new HBox(10, heroTitle, new Region(), heroBadge);
+        heroHeader.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(heroHeader.getChildren().get(1), Priority.ALWAYS);
+
+        VBox topCard = new VBox(14, heroHeader, top);
+        topCard.getStyleClass().addAll("card", "premium-hero");
+        topCard.setPadding(new Insets(18, 20, 18, 20));
 
         // EnergyStar EcoQoS Card
         VBox ecoCard = new VBox(8);
         ecoCard.getStyleClass().add("card");
         ecoCard.setPadding(new Insets(12));
-        Label ecoTitle = new Label("EnergyStar EcoQoS Background Throttling");
+        Label ecoTitle = new Label("Windows Efficiency Mode");
         ecoTitle.getStyleClass().add("card-title");
-        Label ecoDesc = new Label("Automatically throttles background applications to Windows Efficiency Mode (green leaf in Task Manager) when they lose focus.");
+        Label ecoDesc = new Label("On battery or Power Saver, requests EcoQoS for eligible background apps. Foreground, visible, game, audio and known anti-cheat processes are protected; Windows may deny individual requests.");
         ecoDesc.setWrapText(true);
         ecoDesc.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
 
@@ -282,11 +311,11 @@ public class ExpandedView {
         // claim ON while the service is stopped
         Runnable updateEcoBtn = () -> {
             if (vm.ecoQosRunningProperty().get()) {
-                ecoToggle.setText("EcoQoS ON");
-                ecoToggle.setStyle("-fx-background-color: -wbs-accent-good; -fx-text-fill: black; -fx-font-weight: bold;");
+                ecoToggle.setText("Efficiency Mode ON");
+                if (!ecoToggle.getStyleClass().contains("state-on")) ecoToggle.getStyleClass().add("state-on");
             } else {
-                ecoToggle.setText("EcoQoS OFF");
-                ecoToggle.setStyle(""); // reset
+                ecoToggle.setText("Efficiency Mode OFF");
+                ecoToggle.getStyleClass().remove("state-on");
             }
         };
         vm.ecoQosRunningProperty().addListener((o, old, v) -> updateEcoBtn.run());
@@ -322,9 +351,9 @@ public class ExpandedView {
         VBox optimizeCard = new VBox(8);
         optimizeCard.getStyleClass().add("card");
         optimizeCard.setPadding(new Insets(12));
-        Label optTitle = new Label("Save Battery Now");
+        Label optTitle = new Label("Recommended battery settings");
         optTitle.getStyleClass().add("card-title");
-        Label optDesc = new Label("Enable Windows Power Saver and request 40% brightness on supported displays. Fullscreen games are excluded from dimming.");
+        Label optDesc = new Label("Requests Windows Power Saver and 40% brightness on supported displays. Fullscreen games are protected. Windows or your OEM may deny changes; savings vary by device and workload.");
         optDesc.setWrapText(true);
         optDesc.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         BatteryOptimizerService optimizer = new BatteryOptimizerService(vm.getPowerSaverService());
@@ -339,7 +368,7 @@ public class ExpandedView {
         // Refresh drainer every 10s (paused while window is hidden - see createStage)
         Timeline drainerTl = new Timeline(new KeyFrame(Duration.seconds(10), ev -> drainerLabel.setText(optimizer.topDrainerSuggestion())));
         drainerTl.setCycleCount(Timeline.INDEFINITE);
-        Button optBtn = new Button("Optimize Now - Save Battery");
+        Button optBtn = new Button("Apply battery settings");
         optBtn.getStyleClass().add("primary-btn");
         optBtn.setMaxWidth(Double.MAX_VALUE);
         optBtn.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-padding: 8;");
@@ -351,7 +380,7 @@ public class ExpandedView {
                 BatteryOptimizerService.Result r = optimizer.optimize(true, true);
                 Platform.runLater(() -> {
                     optBtn.setDisable(false);
-                    optBtn.setText("Optimize Now - Save Battery");
+                    optBtn.setText("Apply battery settings");
                     optResult.setText(r.summary() + " | " + optimizer.topDrainerSuggestion());
                     // No toggle here: optimize() already enabled Power Saver; the VM poller
                     // picks up the real plan state within 5s. Toggling would immediately undo it.
@@ -518,11 +547,11 @@ public class ExpandedView {
         tipsCard.setPadding(new Insets(10));
         Label tipsTitle = new Label("How to Improve Battery Health");
         tipsTitle.getStyleClass().add("card-title");
-        Label t1 = new Label("• Keep charge 20-80% (set limit 80% in Settings) - avoids stress, helps extend cycle life vs 0-100%");
-        Label t2 = new Label("• Avoid heat >35°C - heat is #1 killer (don't game on cushion, keep vents clear)");
-        Label t3 = new Label("• Avoid routine deep discharges; calibrate only when the percentage estimate is clearly inaccurate");
-        Label t4 = new Label("• Optional: auto Power Saver on battery is configurable in Settings");
-        Label t5 = new Label("• EnergyStar EcoQoS automatically throttles background apps ");
+        Label t1 = new Label("• The charge-limit reminder is advisory; only supported OEM firmware can stop charging at 80%.");
+        Label t2 = new Label("• Heat accelerates battery aging. Keep vents clear and avoid sustained high temperatures.");
+        Label t3 = new Label("• Avoid routine deep discharges; calibration is only useful when the percentage estimate is inaccurate.");
+        Label t4 = new Label("• Lower screen brightness and use Windows Energy Saver when you need longer runtime.");
+        Label t5 = new Label("• EcoQoS is a Windows scheduling hint for eligible background apps, not a guaranteed savings percentage.");
         for (Label l : new Label[]{t1,t2,t3,t4,t5}) { l.setWrapText(true); l.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text;"); }
         tipsCard.getChildren().addAll(tipsTitle, t1, t2, t3, t4, t5);
 
@@ -619,7 +648,9 @@ public class ExpandedView {
         report.getStyleClass().add("inspection-report");
         report.setEditable(false);
         report.setWrapText(true);
-        report.setPromptText("Inspect this PC to see memory, storage and locally recorded battery history.");
+        report.setPrefRowCount(12);
+        report.setPromptText("The report appears here after you inspect this PC.");
+        report.setAccessibleHelp("Read-only local diagnostic report. No process is modified; no data is uploaded.");
         Button inspect = new Button("Inspect this PC");
         Button export = new Button("Export report");
         export.disableProperty().bind(report.textProperty().isEmpty());
@@ -646,7 +677,17 @@ public class ExpandedView {
                 catch (java.io.IOException ex) { new Alert(Alert.AlertType.ERROR, ex.getMessage()).show(); }
             }
         });
-        VBox content = new VBox(10, new Label("Device inspection"), new HBox(8, inspect, export), report);
+        Label inspectionTitle = new Label("Device inspection");
+        inspectionTitle.getStyleClass().add("hero-title");
+        Label inspectionSubtitle = new Label("On-demand • read-only • local only");
+        inspectionSubtitle.getStyleClass().add("hero-sub");
+        Label inspectionScope = new Label("Reports Windows build, CPU count, current memory and disk capacity, plus battery history Pacekiln has actually recorded. A small local baseline supports later comparisons; no report is uploaded.");
+        inspectionScope.setWrapText(true);
+        inspectionScope.getStyleClass().add("muted");
+        VBox scopeCard = new VBox(inspectionScope);
+        scopeCard.getStyleClass().add("card");
+        scopeCard.setPadding(new Insets(12));
+        VBox content = new VBox(10, inspectionTitle, inspectionSubtitle, scopeCard, new HBox(8, inspect, export), report);
         VBox.setVgrow(report, Priority.ALWAYS);
         content.setPadding(new Insets(14));
         return new Tab("Inspection", content);
@@ -728,7 +769,7 @@ public class ExpandedView {
         VBox chargeCard = new VBox(8);
         chargeCard.getStyleClass().add("card");
         chargeCard.setPadding(new Insets(12));
-        Label chargeTitle = new Label("Charge Limit");
+        Label chargeTitle = new Label("Charge Limit Reminder");
         chargeTitle.setStyle("-fx-font-weight: bold;");
         HBox chargeRow = new HBox(10);
         chargeRow.setAlignment(Pos.CENTER_LEFT);
@@ -738,10 +779,10 @@ public class ExpandedView {
         chargeSlider.setShowTickLabels(true); chargeSlider.setShowTickMarks(true);
         chargeSlider.setMajorTickUnit(10); chargeSlider.setMinorTickCount(1); chargeSlider.setSnapToTicks(true);
         chargeSlider.setPrefWidth(280); HBox.setHgrow(chargeSlider, Priority.ALWAYS);
-        Label chargeVal = new Label(String.valueOf((int)chargeSlider.getValue()));
-        chargeVal.setStyle("-fx-font-weight: bold; -fx-min-width: 35;");
-        chargeVal.setMinWidth(35);
-        chargeSlider.valueProperty().addListener((o,old,v)-> chargeVal.setText(String.valueOf(v.intValue())));
+        Label chargeVal = new Label(String.valueOf((int)chargeSlider.getValue()) + "%");
+        chargeVal.setStyle("-fx-font-weight: bold; -fx-min-width: 40;");
+        chargeVal.setMinWidth(40);
+        chargeSlider.valueProperty().addListener((o,old,v)-> chargeVal.setText(v.intValue() + "%"));
         chargeRow.getChildren().addAll(chargeLbl, chargeSlider, chargeVal);
         CheckBox chargeEnabled = new CheckBox("Notify when battery reaches limit (toast)");
         chargeEnabled.setSelected(cfg.chargeLimitEnabled);
@@ -784,26 +825,38 @@ public class ExpandedView {
         hkChange.setOnAction(e-> {
             Dialog<ButtonType> dlg = new Dialog<>();
             dlg.setTitle("Change hotkey"); dlg.setHeaderText("Press new hotkey (e.g. Ctrl+Alt+B)");
-            Label instr = new Label("Click field and press keys. Current: "+SettingsService.hotkeyToString(mods[0],vk[0]));
+            int[] draftMods = {mods[0]}; int[] draftVk = {vk[0]};
+            Label instr = new Label("Press a key combination. Current: " + SettingsService.hotkeyToString(mods[0], vk[0]));
             instr.setWrapText(true);
-            TextField cap = new TextField(); cap.setPromptText("Press hotkey here"); cap.setEditable(false);
-            cap.setOnKeyPressed(ke->{
-                // Modifier keys alone (Ctrl, Shift...) are not valid hotkey keys -
-                // capturing them made hotkeys like "Ctrl+Alt+Ctrl"
+            TextField cap = new TextField(); cap.setPromptText("Press a key combination"); cap.setEditable(false);
+            cap.setOnKeyPressed(ke -> {
+                // Keep Tab/Shift+Tab traversal and Escape cancellation working.
+                if (ke.getCode() == javafx.scene.input.KeyCode.TAB || ke.getCode() == javafx.scene.input.KeyCode.ESCAPE) return;
                 if (ke.getCode().isModifierKey()) { ke.consume(); return; }
-                int m=0;
-                if(ke.isControlDown()) m|=0x0002;
-                if(ke.isAltDown()) m|=0x0001;
-                if(ke.isShiftDown()) m|=0x0004;
-                if(ke.isMetaDown()) m|=0x0008;
-                if(m==0) instr.setText("Include at least Ctrl or Alt");
-                else { mods[0]=m; vk[0]=ke.getCode().getCode(); cap.setText(SettingsService.hotkeyToString(m, vk[0])); instr.setText("Will save: "+cap.getText()); }
+                int m = 0;
+                if (ke.isControlDown()) m |= 0x0002;
+                if (ke.isAltDown()) m |= 0x0001;
+                if (ke.isShiftDown()) m |= 0x0004;
+                if (ke.isMetaDown()) m |= 0x0008;
+                if (m == 0) instr.setText("Include at least Ctrl, Alt, Shift, or Windows.");
+                else {
+                    draftMods[0] = m; draftVk[0] = ke.getCode().getCode();
+                    cap.setText(SettingsService.hotkeyToString(m, draftVk[0]));
+                    instr.setText("Will save: " + cap.getText());
+                }
                 ke.consume();
             });
-            VBox dbox=new VBox(8,instr,cap); dbox.setPadding(new Insets(12));
+            VBox dbox = new VBox(8, instr, cap); dbox.setPadding(new Insets(12));
             dlg.getDialogPane().setContent(dbox);
-            dlg.getDialogPane().getButtonTypes().addAll(ButtonType.OK,ButtonType.CANCEL);
-            dlg.showAndWait().ifPresent(bt->{ if(bt==ButtonType.OK) hkVal.setText(SettingsService.hotkeyToString(mods[0],vk[0])); });
+            dlg.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+            dlg.setResultConverter(bt -> bt);
+            dlg.setOnShown(shownEvent -> cap.requestFocus());
+            dlg.showAndWait().ifPresent(bt -> {
+                if (bt == ButtonType.OK && cap.getText() != null && !cap.getText().isBlank()) {
+                    mods[0] = draftMods[0]; vk[0] = draftVk[0];
+                    hkVal.setText(SettingsService.hotkeyToString(mods[0], vk[0]));
+                }
+            });
         });
         hotkeyCard.getChildren().addAll(hkTitle, hkRow, hkHint);
         outer.getChildren().add(hotkeyCard);
@@ -865,7 +918,7 @@ public class ExpandedView {
         Label asPctLbl = new Label("% battery (0 = off)");
         asPctLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text-muted;");
         autoSaverRow.getChildren().addAll(asLbl, autoSaverSp, asPctLbl);
-        Label asHint = new Label("Fires once per discharge (re-arms 5% above the threshold). Also switches background apps to Efficiency Mode.");
+        Label asHint = new Label("Fires once per discharge and re-arms 5% above the threshold. Windows Efficiency Mode also requires EcoQoS to be enabled; games and protected apps remain excluded.");
         asHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); asHint.setWrapText(true);
 
         // --- Elevation (Run as Administrator) row ---
@@ -875,8 +928,8 @@ public class ExpandedView {
         elevRow.setAlignment(Pos.CENTER_LEFT);
         boolean elevated = ElevationUtil.isRunningElevated();
         Label elevStatus = new Label(elevated
-                ? "Running elevated (Administrator) - EcoQoS covers elevated and service processes"
-                : "Running as normal user - EcoQoS cannot throttle elevated/system processes");
+                ? "Running elevated - Windows may permit more eligible processes; protected and session-0 processes remain excluded"
+                : "Running as standard user - elevated and protected processes may be unavailable to EcoQoS");
         elevStatus.setWrapText(true);
         elevStatus.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         HBox.setHgrow(elevStatus, Priority.ALWAYS);
@@ -916,7 +969,7 @@ public class ExpandedView {
         HBox.setHgrow(ecoWlField, Priority.ALWAYS);
         ecoWlRow.getChildren().addAll(ecoWlLbl, ecoWlField);
 
-        Label ecoStHint = new Label("EnergyStar mechanism: background apps are throttled to low power CPU states. Runs automatically on battery / with Power Saver; enabling starts it immediately. Tip: 'Restart as Administrator' (System settings) lets EcoQoS throttle elevated and service processes too. Add mouse/game exes to exclusion list if lag occurs.");
+        Label ecoStHint = new Label("EcoQoS is a Windows scheduling hint for eligible background apps. Auto-runs on confirmed battery or with Power Saver; manual enable runs immediately. Foreground, visible, game, anti-cheat, session-0 and protected processes remain excluded. Admin may allow more elevated user apps; Windows can still deny access.");
         ecoStHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); ecoStHint.setWrapText(true);
         ecoSettingsCard.getChildren().addAll(ecoStTitle, ecoStBox, ecoWlRow, ecoStHint);
         outer.getChildren().add(ecoSettingsCard);
@@ -1155,7 +1208,11 @@ public class ExpandedView {
             }
         }
         if (!r.wakeSections().isEmpty()) sb.append("\nWake requests in: ").append(String.join(", ", r.wakeSections()));
-        if (r.health() != null) sb.append("\nBattery health: ").append(String.format("%.0f", r.health().healthPercent())).append("% | cycles ").append(r.health().cycleCount());
+        if (r.health() != null) {
+            sb.append("\nBattery health: ").append(r.health().healthPercent() < 0
+                    ? "unavailable" : String.format(java.util.Locale.ROOT, "%.0f%%", r.health().healthPercent()));
+            sb.append(" | cycles ").append(r.health().cycleCount() < 0 ? "not reported" : r.health().cycleCount());
+        }
         sb.append("\nModern Standby: ").append(r.modernStandby() ? "S0" : "S3/unknown");
         for (String n : r.notes()) sb.append("\n· ").append(n);
         return sb.toString();
