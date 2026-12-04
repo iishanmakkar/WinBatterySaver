@@ -52,7 +52,7 @@ public class Main extends Application {
     @Override
     public void start(Stage primaryStage) {
         Platform.setImplicitExit(false);
-        // WBS must NEVER keep the system awake. Clear execution-state; never set ES_SYSTEM_REQUIRED/ES_DISPLAY_REQUIRED.
+        // Pacekiln must NEVER keep the system awake. Clear execution-state; never set ES_SYSTEM_REQUIRED/ES_DISPLAY_REQUIRED.
         try { com.batterysaver.interop.Kernel32Ext.INSTANCE.SetThreadExecutionState(com.batterysaver.interop.Kernel32Ext.ES_CONTINUOUS); } catch (Throwable ignored) {}
         // primaryStage is unused (hidden) - we use our own borderless stages
         primaryStage.hide();
@@ -60,8 +60,8 @@ public class Main extends Application {
         List<String> raw = getParameters().getRaw();
         minimizedArg = raw.stream().anyMatch(a -> a.equalsIgnoreCase("--minimized") || a.equalsIgnoreCase("-minimized"));
 
-        SettingsService.Config cfg = SettingsService.load();
         boolean isPortable = PortableMode.isPortable(raw);
+        SettingsService.Config cfg = SettingsService.load();
 
         // Services
         batteryService = new BatteryStatusService();
@@ -105,10 +105,10 @@ public class Main extends Application {
 
         // Tray - install immediately on FX thread
         trayManager = new TrayManager(viewModel,
-                this::showExpanded,          // Open WBS
+                this::showExpanded,          // Open Pacekiln
                 this::showSettingsTab,       // Settings...
                 this::showAboutTab,          // About
-                this::doExit,                // Exit WBS
+                this::doExit,                // Exit Pacekiln
                 this::togglePowerSaver);
         try {
             trayManager.install();
@@ -125,7 +125,7 @@ public class Main extends Application {
         // policy) surface as a tray toast; ExpandedView shows the alert when visible.
         viewModel.actionErrorProperty().addListener((o, old, err) -> {
             if (err != null && !err.isBlank() && expandedStage != null && !expandedStage.isShowing()) {
-                trayManager.showMessage("WBS action failed", err);
+                trayManager.showMessage("Pacekiln action failed", err);
             }
         });
 
@@ -146,14 +146,16 @@ public class Main extends Application {
         historyPoller.scheduleAtFixedRate(() -> {
             try {
                 var b = BatteryStatusService.getLastStatus();
+                if (!b.isAcKnown() || b.isNoBatteryFlag() || b.getPercent() < 0) return;
+                var liveConfig = viewModel.getConfig();
                 int pct = b.getPercent();
                 boolean onAc = b.isOnAC();
                 boolean isCharging = b.isChargingFlag() || (onAc && pct >= 0 && pct < 100);
                 appendHistoryThrottled(pct, onAc);
-                if (cfg.chargeLimitEnabled) {
-                    chargeReminder.check(pct, isCharging, cfg.chargeLimitPercent, notifier);
+                if (liveConfig.chargeLimitEnabled) {
+                    chargeReminder.check(pct, isCharging, liveConfig.chargeLimitPercent, notifier);
                 }
-                checkLowBattery(pct, onAc, cfg);
+                checkLowBattery(pct, onAc, liveConfig);
             } catch (Exception e) {
                 System.err.println("history poll error: " + e.getMessage());
             }
@@ -164,7 +166,8 @@ public class Main extends Application {
         Thread historySeed = new Thread(() -> {
             try {
                 var b = BatteryStatusService.getLastStatus();
-                appendHistoryThrottled(b.getPercent(), b.isOnAC());
+                if (b.isAcKnown() && !b.isNoBatteryFlag() && b.getPercent() >= 0)
+                    appendHistoryThrottled(b.getPercent(), b.isOnAC());
             } catch (Exception ignored) {}
         }, "history-seed");
         historySeed.setDaemon(true);
@@ -199,7 +202,7 @@ public class Main extends Application {
                     boolean shown = prefs.getBoolean("trayToastShown", false);
                     if (!shown) {
                         prefs.putBoolean("trayToastShown", true);
-                        Platform.runLater(() -> trayManager.showMessage(AppConstants.APP_SHORT_NAME, "WBS is running in system tray. Click tray icon to open."));
+                        Platform.runLater(() -> trayManager.showMessage(AppConstants.APP_SHORT_NAME, "Pacekiln is running in system tray. Click tray icon to open."));
                     }
                 } catch (Exception ignored) {}
             }
@@ -219,7 +222,7 @@ public class Main extends Application {
         Thread autostartHeal = new Thread(() -> {
             try {
                 String exe = com.batterysaver.util.AppExe.currentExePath();
-                new StartupService().ensureRegistered(exe, cfg.autoStart || minimizedArg);
+                if (!isPortable && exe != null) new StartupService().ensureRegistered(exe, cfg.autoStart);
             } catch (Exception e) {
                 System.err.println("Autostart self-heal failed: " + e.getMessage());
             }
@@ -319,7 +322,7 @@ public class Main extends Application {
                     if (!shown) {
                         prefs.putBoolean("trayToastShown", true);
                         if (trayManager != null) {
-                            trayManager.showMessage(AppConstants.APP_SHORT_NAME, "WBS is running in system tray. Click tray icon to open.");
+                            trayManager.showMessage(AppConstants.APP_SHORT_NAME, "Pacekiln is running in system tray. Click tray icon to open.");
                         }
                     }
                 } catch (Exception ignored) {}
@@ -425,7 +428,7 @@ public class Main extends Application {
         boolean ok = SingleInstanceGuard.acquire();
         if (!ok) {
             SingleInstanceGuard.signalFocus();
-            System.out.println("Another WBS instance is already running - signaling focus and exiting.");
+            System.out.println("Another Pacekiln instance is already running - signaling focus and exiting.");
             System.exit(0);
         }
         launch(args);

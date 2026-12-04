@@ -71,7 +71,7 @@ public class CauseFinderService {
         var b = BatteryStatusService.getLastStatus();
         int pct = b.getPercent();
         boolean ac = b.isOnAC();
-        boolean charging = b.isChargingFlag() || (ac && pct >= 0 && pct < 100);
+        boolean charging = b.isChargingFlag();
         boolean noBattery = b.isNoBatteryFlag();
         boolean acKnown = b.isAcKnown();
         boolean batterySaverOn = b.isBatterySaverFlag();
@@ -92,7 +92,7 @@ public class CauseFinderService {
         String lastWake = safe(wakeLockService::lastWake);
         String wakeArmed = safe(wakeLockService::wakeArmedDevices);
         List<String> wakeSections = new ArrayList<>();
-        try { wakeSections = wakeLockService.sectionsWithRequests(); } catch (Exception ignored) {}
+        wakeSections = WakeLockService.sectionsWithRequests(powerRequests);
         if (powerRequests == null || powerRequests.isBlank()) {
             notes.add("`powercfg /requests` returned nothing or needs Administrator; no fabricated wakelocks.");
         }
@@ -108,7 +108,6 @@ public class CauseFinderService {
         notes.add("`powercfg /energy`, `/sleepstudy`, `/systemsleepdiagnostics`, `/systempowerreport`, `/srumutil` "
                 + "are NOT auto-generated (write HTML/XML, need admin, slow); run them yourself, output not faked.");
         notes.add("Deep DPC/ISR/timer-resolution/per-app-power analysis needs Windows Performance Analyzer + ETW/SRUM, not this app.");
-        if (!ac && !noBattery && drained == 0 && pct >= 0) notes.add("Battery stable in last hour (real samples; not a guarantee).");
 
         return new CauseReport(pct, ac, charging, noBattery, acKnown, batterySaverOn, remaining,
                 drained, trend, topCpu, powerRequests, wakeTimers, lastWake, wakeArmed, wakeSections,

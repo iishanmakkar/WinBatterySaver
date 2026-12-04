@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public final class ScreenshotMode {
 
-    private static final String[] TABS = {"Status", "Health", "Processes", "Settings", "About"};
+    private static final String[] TABS = {"Status", "Health", "Processes", "Inspection", "Settings", "About"};
     private static final AtomicInteger failures = new AtomicInteger();
 
     private ScreenshotMode() {}
@@ -65,7 +65,7 @@ public final class ScreenshotMode {
                 ExpandedView view = new ExpandedView(vm, hist, new BatteryHealthService(),
                         () -> {}, () -> {}, () -> {}, () -> {});
                 Stage stage = view.createStage();
-                stage.setTitle("WBS - Screenshot preview");
+                stage.setTitle("Pacekiln - Screenshot preview");
                 stage.show();
 
                 final Path dir = outDir;

@@ -1,69 +1,23 @@
-# Code Signing — free paths, and what each one fixes
+# Signing Pacekiln for Windows
 
-Two different problems, two different fixes:
+The build signs the launcher before creating the installers and ZIP. It then signs each installer before computing checksums. Run these commands from the repository root on Windows with the JDK 17 toolchain and WiX available.
 
-| Problem | What users see | Fixed by |
-|---|---|---|
-| SmartScreen "unknown publisher" warning | "More info → Run anyway" — one extra click | Any signature incl. free self-signed (current) |
-| **Smart App Control (SAC) hard block** | App silently refuses to run; no bypass offered | **Trusted CA signature only** |
-| MSI blocked on locked-down systems | — | MSI + CA signature |
-
-The current release uses a free self-signed cert (created once, reused every build —
-`packaging/sign-cert.ps1`). The installed exe/MSI are signed, which satisfies the
-SmartScreen click-through but NOT SAC. This document covers the free routes to a
-**trusted** signature.
-
-## Free route 1: SignPath Foundation (recommended — actually free)
-
-[SignPath Foundation](https://signpath.org) issues free code-signing certificates to
-open-source projects. The signature comes from a recognized CA, so SAC allows it and
-SmartScreen stops warning once reputation accrues.
-
-1. Apply at https://signpath.org — need: project URL, GitHub org/repo, description.
-   Approval typically takes 1–2 weeks. The `iishanmakkar/WinBatterySaver` repo qualifies.
-2. Once approved you get an API token + signing policy id on signpath.io.
-3. Sign a release (from the repo root):
-
-   ```powershell
-   # one-time: pip install signpath-python (or use their REST API directly)
-   # sign the installer exe produced by: gradlew releaseBundle
-   python -m signpath sign \
-     --artifact build/dist/WindowsBatterySaver-1.0.3.exe \
-     --project-slug WinBatterySaver \
-     --signing-policy <policy-id> \
-     --api-token <token>
-   ```
-
-   Or wire it into the gradle build via `signTrusted` (see below).
-
-## Free-adjacent route 2: Azure Trusted Signing ($9.99/mo, instant)
-
-Not free, but the fastest Microsoft-native fix: individual identity validation is
-usually same-day, and the cert chains to Microsoft's own CA — the single best SAC /
-SmartScreen outcome. `az trusted-signing` signs from the CLI.
-
-## Paid route 3: Certum / SSL.com (~€69–240/yr)
-
-Certum's "Open Source Code Signing" is the cheapest traditional OV cert; EV certs
-(~$300+/yr) give instant SmartScreen reputation but need a hardware token.
-
-## Wiring a trusted cert into the build (already done)
-
-`build.gradle` has a `signTrusted` task + `packaging/sign-trusted.ps1`. When a cert
-exists, one command re-signs everything:
+## Local signing
 
 ```powershell
-gradlew releaseBundle signTrusted -PsignPfx=C:\path\cert.pfx
-# password read from env var WBS_SIGN_PFX_PASS (override: -PsignPfxPassEnv=NAME)
+.\gradlew.bat releaseBundle
 ```
 
-For SignPath (no PFX), call their API/tooling per artifact instead of `signTrusted`.
+This creates or reuses a self-signed code-signing certificate in the current user's personal certificate store. It requires access to the timestamp service. Other machines may report an untrusted publisher. Application-control policies determine which binaries may run.
 
-## Current pipeline recap
+## Trusted signing
 
-- `gradlew releaseBundle` → signed exe installer + signed plain **.msi** + portable
-  zip, all embedding the signed app image; SHA256 printed for release notes.
-- The installer packs the SIGNED app image (`--app-image`), so the exe a user ends
-  up running is signed too (1.0.3's first build embedded an unsigned copy — fixed).
-- MSI is preferable on SAC machines: `msiexec` (Microsoft-signed) processes the
-  package even where unsigned exe launchers are blocked.
+Provide the signing PFX path and set its password through the process environment variable `WBS_SIGN_PFX_PASS`. The Windows SDK signing tool must be available.
+
+```powershell
+.\gradlew.bat releaseBundle '-PsignPfx=C:\signing\publisher.pfx'
+```
+
+To verify the signed artifacts, inspect the installer and the launcher in the extracted ZIP using `Get-AuthenticodeSignature`. Check the signer, timestamp, and trust status. Compare each distribution file's SHA-256 with `build/dist/SHA256SUMS.txt`.
+
+Use `.\gradlew.bat jpackageAppImage` for development builds that do not require a signing certificate.

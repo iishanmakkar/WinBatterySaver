@@ -17,7 +17,7 @@ public class IdleDimmingService {
     // volatile: updatable at runtime via updateSettings() (Settings save)
     private volatile long idleThresholdMs;
     private volatile int dimToPercent;
-    private final int restoreToPercent;
+    private int appliedBrightness = -1;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "idle-dim-poller");
         t.setDaemon(true);
@@ -25,6 +25,7 @@ public class IdleDimmingService {
     });
     private volatile boolean active = false;
     private volatile boolean isDimmed = false;
+    private boolean checkedIdlePeriod;
     private volatile int savedBrightness = -1;
     // Set once WMI brightness proves unsupported - stops the 2-spawn PowerShell
     // attempt on every idle dim/restore cycle
@@ -37,7 +38,6 @@ public class IdleDimmingService {
         this.brightnessService = brightnessService;
         this.idleThresholdMs = Math.max(60_000L, (long) idleMinutes * 60_000L);
         this.dimToPercent = dimToPercent;
-        this.restoreToPercent = restoreToPercent;
     }
 
     /** Live-update the idle threshold (minutes) and dim level from Settings. */
@@ -60,35 +60,11 @@ public class IdleDimmingService {
                 long idleMs = idleMillis(lii.dwTime, currentTick());
                 if (idleMs < 0) idleMs = 0;
 
-                if (idleMs >= idleThresholdMs) {
-                    if (!isDimmed) {
-                        isDimmed = true;
-                        if (!brightnessUnsupported) {
-                            // Save current brightness before dimming (2 PowerShell spawns
-                            // per transition - skipped entirely once we know it's unsupported)
-                            try {
-                                savedBrightness = brightnessService.getBrightness();
-                            } catch (UnsupportedOperationException e) {
-                                brightnessUnsupported = true;
-                                savedBrightness = restoreToPercent;
-                            } catch (Exception ignored) {
-                                savedBrightness = restoreToPercent;
-                            }
-                            try { brightnessService.setBrightness(dimToPercent); }
-                            catch (UnsupportedOperationException e) { brightnessUnsupported = true; }
-                            catch (Exception ignored) {}
-                        }
-                    }
-                } else {
-                    if (isDimmed) {
-                        isDimmed = false;
-                        if (!brightnessUnsupported) {
-                            int toRestore = savedBrightness >= 0 ? savedBrightness : restoreToPercent;
-                            try { brightnessService.setBrightness(toRestore); }
-                            catch (UnsupportedOperationException e) { brightnessUnsupported = true; }
-                            catch (Exception ignored) {}
-                        }
-                    }
+                if (idleMs >= idleThresholdMs && !isDimmed && !brightnessUnsupported) {
+                    if (!com.batterysaver.util.GamingGuard.isGamingFullscreen()) dimIfNeeded();
+                } else if (idleMs < idleThresholdMs) {
+                    checkedIdlePeriod = false;
+                    restore();
                 }
             } catch (Exception e) {
                 // Don't spam stacktrace; log once
@@ -118,17 +94,34 @@ public class IdleDimmingService {
         return Integer.toUnsignedLong(nowTick - lastInputTick);
     }
 
-    public void stop() {
+    synchronized void dimIfNeeded() {
+        if (!active || isDimmed || brightnessUnsupported || checkedIdlePeriod) return;
+        checkedIdlePeriod = true;
+        try {
+            int before = brightnessService.getBrightness();
+            int target = dimToPercent;
+            if (before < 0 || before > 100 || target < 0 || target >= before) return;
+            brightnessService.setBrightness(target);
+            savedBrightness = before;
+            appliedBrightness = target;
+            isDimmed = true;
+        } catch (UnsupportedOperationException e) { brightnessUnsupported = true; }
+    }
+
+    private synchronized void restore() {
+        if (!isDimmed) return;
+        try {
+            if (brightnessService.getBrightness() == appliedBrightness) {
+                brightnessService.setBrightness(savedBrightness);
+            }
+            isDimmed = false;
+        } catch (UnsupportedOperationException ignored) {}
+    }
+
+    public synchronized void stop() {
         active = false;
         scheduler.shutdownNow();
-        // Restore if dimmed on stop
-        if (isDimmed) {
-            isDimmed = false;
-            try {
-                int toRestore = savedBrightness >= 0 ? savedBrightness : restoreToPercent;
-                brightnessService.setBrightness(toRestore);
-            } catch (UnsupportedOperationException ignored) {}
-        }
+        restore();
     }
 
     public boolean isDimmed() { return isDimmed; }

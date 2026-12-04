@@ -54,14 +54,14 @@ application {
 // Used as the input for jpackage / Launch4j .exe creation.
 task fatJar(type: Jar) {
     dependsOn configurations.runtimeClasspath
-    archiveFileName = 'WindowsBatterySaver.jar'
+    archiveFileName = 'Pacekiln.jar'
     destinationDirectory = file("$buildDir/fat")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
     manifest {
         attributes(
             'Main-Class'            : 'com.batterysaver.Launcher',
-            'Implementation-Title'  : 'Windows Battery Saver',
+            'Implementation-Title'  : 'Pacekiln',
             'Implementation-Version': version,
             'Built-By'              : 'WBS Build'
         )
@@ -81,15 +81,20 @@ task fatJar(type: Jar) {
 // ─── jpackage app-image (no WiX needed) ─────────────────────────────────────
 // Creates a self-contained app directory: WBS\WBS.exe + bundled JRE.
 ext {
-    // Derive jpackage from the running JVM by default; override with -PjpackagePath=...
-    jpackageBin = System.getProperty('java.home') + '\\bin\\jpackage.exe'
+    // Package with the same JDK used to compile and test, even when Gradle runs on a newer JVM.
+    jpackageBin = javaToolchains.launcherFor(java.toolchain).get().metadata.installationPath.file('bin/jpackage.exe').asFile.absolutePath
     if (project.hasProperty('jpackagePath')) {
         jpackageBin = project.property('jpackagePath')
     }
 }
 
+def packageInput = tasks.register('preparePackageInput', Sync) {
+    from(tasks.named('fatJar').flatMap { it.archiveFile })
+    into layout.buildDirectory.dir('package-input')
+}
+
 task jpackageAppImage(type: Exec) {
-    dependsOn fatJar
+    dependsOn packageInput
     def outDir = file("$buildDir/jpackage-image").absolutePath
 
     doFirst {
@@ -100,13 +105,13 @@ task jpackageAppImage(type: Exec) {
     commandLine = [
         jpackageBin,
         '--type',        'app-image',
-        '--input',       file("$buildDir/fat").absolutePath,
+        '--input',       file("$buildDir/package-input").absolutePath,
         '--dest',        outDir,
-        '--name',        'WindowsBatterySaver',
-        '--main-jar',    'WindowsBatterySaver.jar',
+        '--name',        'Pacekiln',
+        '--main-jar',    'Pacekiln.jar',
         '--main-class',  'com.batterysaver.Launcher',
         '--vendor',      'WBS Open Source',
-        '--description', 'Windows Battery Saver - Cross-OEM battery optimizer',
+        '--description', 'Pacekiln - Cross-OEM battery optimizer',
         '--app-version', version,
         '--icon',        file('packaging/WindowsBatterySaver.ico').absolutePath,
         // No --win-console: this is a silent tray app; that flag builds a
@@ -141,9 +146,7 @@ task makeSelfSignedCert {
         def text = out.toString()
         def m = text =~ /CERT_THUMBPRINT=([A-Fa-f0-9]+)/
         if (exit != 0 || !m.find()) {
-            logger.lifecycle "⚠️ Code signing cert unavailable. Building UNSIGNED - the app still runs; Windows just shows 'unknown publisher'."
-            logger.lifecycle text.trim()
-            return
+            throw new GradleException("Code signing certificate unavailable: " + text.trim())
         }
         def thumb = m.group(1)
         boolean reused = text.contains("CERT_REUSED=1")
@@ -154,27 +157,22 @@ task makeSelfSignedCert {
 }
 
 // Sign the app-image launcher (jpackage marks it read-only; script clears that).
+def signArtifact = { File target ->
+    def pfx = project.findProperty('signPfx')
+    def args = pfx
+        ? ['-File', file('packaging/sign-trusted.ps1').absolutePath, '-Pfx', pfx.toString(),
+           '-PasswordEnv', (project.findProperty('signPfxPassEnv') ?: 'WBS_SIGN_PFX_PASS').toString()]
+        : ['-File', file('packaging/sign-exe.ps1').absolutePath, '-Thumbprint', file('build/cert_thumbprint.txt').text.trim()]
+    def proc = new ProcessBuilder(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass'] + args + ['-Path', target.absolutePath])
+        .redirectErrorStream(true).start()
+    def output = proc.inputStream.text
+    if (proc.waitFor() != 0) throw new GradleException("Signing failed for ${target.name}: ${output}")
+}
+
 task signAppImage {
-    dependsOn jpackageAppImage, makeSelfSignedCert
-    doLast {
-        def thumbFile = file("build/cert_thumbprint.txt")
-        if (!thumbFile.exists()) {
-            logger.lifecycle "No cert thumbprint - skipping signing (unsigned build)."
-            return
-        }
-        def thumb = thumbFile.text.trim()
-        def script = file('packaging/sign-exe.ps1').absolutePath
-        fileTree("$buildDir/jpackage-image").matching { include '**/*.exe' }.each { exeFile ->
-            def out = new ByteArrayOutputStream()
-            def proc = new ProcessBuilder('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                    '-File', script, '-Thumbprint', thumb, '-Path', exeFile.absolutePath)
-                .redirectErrorStream(true)
-                .start()
-            proc.inputStream.withStream { is -> out << is }
-            proc.waitFor()
-            logger.lifecycle "🖊 ${exeFile.name}: ${out.toString().trim()}"
-        }
-    }
+    dependsOn jpackageAppImage
+    if (!project.hasProperty('signPfx')) dependsOn makeSelfSignedCert
+    doLast { signArtifact(file("$buildDir/jpackage-image/Pacekiln/Pacekiln.exe")) }
 }
 
 // Installer PACKS THE SIGNED app image (--app-image), so the installed exe is
@@ -192,10 +190,10 @@ task jpackageSignedInstaller(type: Exec) {
     commandLine = [
         jpackageBin,
         '--type',            'exe',
-        '--app-image',       file("$buildDir/jpackage-image/WindowsBatterySaver").absolutePath,
+        '--app-image',       file("$buildDir/jpackage-image/Pacekiln").absolutePath,
         '--dest',            outDir,
         '--vendor',          'WBS Open Source',
-        '--description',     'Windows Battery Saver - Cross-OEM battery optimizer',
+        '--description',     'Pacekiln - Cross-OEM battery optimizer',
         '--app-version',     version,
         '--copyright',       'Copyright (c) 2026 iishanmakkar - MIT License',
         '--about-url',       "https://github.com/${project.findProperty('repoSlug') ?: 'iishanmakkar/WinBatterySaver'}",
@@ -203,10 +201,10 @@ task jpackageSignedInstaller(type: Exec) {
         '--win-dir-chooser',
         '--win-shortcut',
         '--win-menu',
-        '--win-menu-group',  'Windows Battery Saver',
+        '--win-menu-group',  'Pacekiln',
         '--win-upgrade-uuid','a1b2c3d4-e5f6-7890-abcd-ef1234567890'
     ]
-    ignoreExitValue = true
+    ignoreExitValue = false
 
     doLast {
         def exeFiles = fileTree(outDir).matching { include '**/*.exe' }.files
@@ -220,38 +218,21 @@ task jpackageSignedInstaller(type: Exec) {
 
 // Sign the installer exe AFTER it exists (signAppImage -> jpackageSignedInstaller -> signInstaller)
 task signInstaller {
-    dependsOn jpackageSignedInstaller, makeSelfSignedCert
-    doLast {
-        def thumbFile = file("build/cert_thumbprint.txt")
-        if (!thumbFile.exists()) {
-            logger.lifecycle "No cert thumbprint - skipping installer signing."
-            return
-        }
-        def thumb = thumbFile.text.trim()
-        def script = file('packaging/sign-exe.ps1').absolutePath
-        fileTree("$buildDir/jpackage-installer").matching { include '**/*.exe' }.each { exeFile ->
-            def out = new ByteArrayOutputStream()
-            def proc = new ProcessBuilder('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                    '-File', script, '-Thumbprint', thumb, '-Path', exeFile.absolutePath)
-                .redirectErrorStream(true)
-                .start()
-            proc.inputStream.withStream { is -> out << is }
-            proc.waitFor()
-            logger.lifecycle "🖊 ${exeFile.name}: ${out.toString().trim()}"
-        }
-    }
+    dependsOn jpackageSignedInstaller
+    doLast { signArtifact(fileTree("$buildDir/jpackage-installer").matching { include '*.exe' }.singleFile) }
 }
 
 // ─── Full portable ZIP (app-image zipped, no install needed) ───────────────
 task portableZip(type: Zip) {
     // Zip the SIGNED app image - signing must complete first
     dependsOn signAppImage
-    archiveFileName = "WindowsBatterySaver-${version}-portable-win64.zip"
+    archiveFileName = "Pacekiln-${version}-portable-win64.zip"
     destinationDirectory = file("$buildDir/dist")
-    from(file("$buildDir/jpackage-image/WindowsBatterySaver"))
-    into 'WindowsBatterySaver'
-    // License ships with the app (also baked into the installer)
-    from('LICENSE') { into 'WindowsBatterySaver' }
+    into('Pacekiln') {
+        from(file("$buildDir/jpackage-image/Pacekiln"))
+        from('LICENSE')
+        from('packaging/portable.flag')
+    }
     doLast {
         logger.lifecycle "✅ Portable ZIP: ${archiveFile.get()}"
     }
@@ -275,10 +256,10 @@ task jpackageMsi(type: Exec) {
     commandLine = [
         jpackageBin,
         '--type',            'msi',
-        '--app-image',       file("$buildDir/jpackage-image/WindowsBatterySaver").absolutePath,
+        '--app-image',       file("$buildDir/jpackage-image/Pacekiln").absolutePath,
         '--dest',            outDir,
         '--vendor',          'WBS Open Source',
-        '--description',     'Windows Battery Saver - Cross-OEM battery optimizer',
+        '--description',     'Pacekiln - Cross-OEM battery optimizer',
         '--app-version',     version,
         '--copyright',       'Copyright (c) 2026 iishanmakkar - MIT License',
         '--about-url',       "https://github.com/${project.findProperty('repoSlug') ?: 'iishanmakkar/WinBatterySaver'}",
@@ -286,10 +267,10 @@ task jpackageMsi(type: Exec) {
         '--win-dir-chooser',
         '--win-shortcut',
         '--win-menu',
-        '--win-menu-group',  'Windows Battery Saver',
+        '--win-menu-group',  'Pacekiln',
         '--win-upgrade-uuid','a1b2c3d4-e5f6-7890-abcd-ef1234567890'
     ]
-    ignoreExitValue = true
+    ignoreExitValue = false
 
     doLast {
         def msi = fileTree(outDir).matching { include '**/*.msi' }.files
@@ -303,53 +284,15 @@ task jpackageMsi(type: Exec) {
 
 // Sign the .msi with the free self-signed cert (Authenticode covers MSI files).
 task signMsi {
-    dependsOn jpackageMsi, makeSelfSignedCert
-    doLast {
-        def thumbFile = file("build/cert_thumbprint.txt")
-        if (!thumbFile.exists()) { logger.lifecycle "No cert thumbprint - skipping MSI signing."; return }
-        def thumb = thumbFile.text.trim()
-        def script = file('packaging/sign-exe.ps1').absolutePath
-        fileTree("$buildDir/jpackage-msi").matching { include '**/*.msi' }.each { msiFile ->
-            def out = new ByteArrayOutputStream()
-            def proc = new ProcessBuilder('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                    '-File', script, '-Thumbprint', thumb, '-Path', msiFile.absolutePath)
-                .redirectErrorStream(true)
-                .start()
-            proc.inputStream.withStream { is -> out << is }
-            proc.waitFor()
-            logger.lifecycle "SIGNED ${msiFile.name}: ${out.toString().trim()}"
-        }
-    }
+    dependsOn jpackageMsi
+    doLast { signArtifact(fileTree("$buildDir/jpackage-msi").matching { include '*.msi' }.singleFile) }
 }
 
-// ─── Trusted-CA signing (the permanent SAC/SmartScreen fix) ─────────────────
-// When the project obtains a CA-signed certificate (SignPath Foundation free
-// OSS, Certum, or Azure Trusted Signing), run:
-//   gradlew releaseBundle signTrusted -PsignPfx=C:\path\cert.pfx -PsignPfxPassEnv=WBS_SIGN_PFX_PASS
-// This re-signs BOTH final exes with the trusted cert, replacing the free
-// self-signed signature. See packaging/sign-trusted.ps1 and docs/signing.md.
+// Compatibility entry point. Sign before packing and staging the distribution.
 task signTrusted {
-    doLast {
-        def pfx = project.findProperty('signPfx')
-        if (!pfx) {
-            logger.lifecycle "signTrusted: pass -PsignPfx=<path to .pfx> (password via env var, default WBS_SIGN_PFX_PASS)"
-            return
-        }
-        def passEnv = project.findProperty('signPfxPassEnv') ?: 'WBS_SIGN_PFX_PASS'
-        def script = file('packaging/sign-trusted.ps1').absolutePath
-        def targets = []
-        fileTree("$buildDir/jpackage-image").matching { include '**/*.exe' }.each { targets << it }
-        fileTree("$buildDir/jpackage-installer").matching { include '**/*.exe' }.each { targets << it }
-        targets.each { exeFile ->
-            def out = new ByteArrayOutputStream()
-            def proc = new ProcessBuilder('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
-                    '-File', script, '-Path', exeFile.absolutePath, '-Pfx', pfx.toString(), '-PasswordEnv', passEnv.toString())
-                .redirectErrorStream(true)
-                .start()
-            proc.inputStream.withStream { is -> out << is }
-            proc.waitFor()
-            logger.lifecycle "🔏 ${exeFile.name}: ${out.toString().trim()}"
-        }
+    dependsOn 'releaseBundle'
+    if (!project.hasProperty('signPfx') && gradle.startParameter.taskNames.any { it.tokenize(':').last() == 'signTrusted' }) {
+        throw new GradleException('signTrusted requires -PsignPfx=<certificate path>')
     }
 }
 
@@ -379,7 +322,10 @@ task releaseBundle {
             }
         }
         logger.lifecycle "──────────────── RELEASE ARTIFACTS (${version}) ────────────────"
-        fileTree(dist).matching { include '*.exe', '*.msi', '*.zip' }.sort { it.name }.each { f ->
+        def checksums = []
+        def artifacts = (installerFiles + msiFiles).collect { new File(dist, it.name) }
+        artifacts << portableZip.archiveFile.get().asFile
+        artifacts.sort { it.name }.each { f ->
             def md = java.security.MessageDigest.getInstance('SHA-256')
             f.withInputStream { is ->
                 byte[] buf = new byte[65536]
@@ -387,9 +333,10 @@ task releaseBundle {
                 while ((n = is.read(buf)) > 0) md.update(buf, 0, n)
             }
             def hash = String.format('%064x', new BigInteger(1, md.digest())).toUpperCase()
+            checksums << "${hash}  ${f.name}"
             logger.lifecycle String.format('%-52s %s', f.name, hash)
         }
-        logger.lifecycle "────────────────────────────────────────────────────────────────"
+        new File(dist, 'SHA256SUMS.txt').setText(checksums.join('\n') + '\n', 'UTF-8')
     }
 }
 
@@ -402,11 +349,11 @@ task generateAutoStartScript {
         def script = file("$scriptDir/install-autostart.ps1")
         script.text = '''
 # WBS Auto-Start Installer
-# Registers WindowsBatterySaver.exe to launch minimized to tray on Windows boot.
+# Registers Pacekiln.exe to launch minimized to tray on Windows boot.
 $ErrorActionPreference = "Stop"
-$exePath = Join-Path $PSScriptRoot "..\\jpackage-image\\WindowsBatterySaver\\WindowsBatterySaver.exe"
+$exePath = Join-Path $PSScriptRoot "..\\jpackage-image\\Pacekiln\\Pacekiln.exe"
 if (-not (Test-Path $exePath)) {
-    Write-Host "ERROR: WindowsBatterySaver.exe not found at: $exePath" -ForegroundColor Red
+    Write-Host "ERROR: Pacekiln.exe not found at: $exePath" -ForegroundColor Red
     exit 1
 }
 $cmd = \'"\' + $exePath + \'" --minimized\'

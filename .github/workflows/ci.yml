@@ -35,7 +35,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: dist
-          path: build/dist/*
+          if-no-files-found: error
+          path: |
+            build/dist/Pacekiln-*.exe
+            build/dist/Pacekiln-*.msi
+            build/dist/Pacekiln-*-portable-win64.zip
+            build/dist/SHA256SUMS.txt
 
       - name: Upload test report on failure
         if: failure()

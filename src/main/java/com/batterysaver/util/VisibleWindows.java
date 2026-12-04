@@ -27,7 +27,7 @@ public final class VisibleWindows {
     public static Set<Long> visibleWindowPids() {
         Set<Long> pids = new HashSet<>();
         try {
-            User32.INSTANCE.EnumWindows(new WinUser.WNDENUMPROC() {
+            boolean completed = User32.INSTANCE.EnumWindows(new WinUser.WNDENUMPROC() {
                 @Override
                 public boolean callback(WinDef.HWND hwnd, com.sun.jna.Pointer data) {
                     try {
@@ -42,10 +42,12 @@ public final class VisibleWindows {
                         User32.INSTANCE.GetWindowThreadProcessId(hwnd, pidRef);
                         if (pidRef.getValue() > 0) pids.add((long) pidRef.getValue());
                     } catch (Throwable ignored) {
+                        return false;
                     }
                     return true; // continue enumeration
                 }
             }, null);
+            if (!completed) return null;
         } catch (Throwable t) {
             // Enumeration failure is an unsafe/unknown result. Callers must skip
             // throttling rather than treating every process as a background app.

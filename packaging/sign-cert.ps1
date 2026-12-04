@@ -4,7 +4,7 @@ $ErrorActionPreference = "Stop"
 $subject = "CN=Windows Battery Saver, O=WBS Open Source, C=IN"
 
 $existing = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
-    Where-Object { $_.Subject -eq $subject -and $_.NotAfter -gt (Get-Date) } |
+    Where-Object { $_.Subject -eq $subject -and $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date) } |
     Sort-Object NotAfter -Descending | Select-Object -First 1
 
 if ($existing) {

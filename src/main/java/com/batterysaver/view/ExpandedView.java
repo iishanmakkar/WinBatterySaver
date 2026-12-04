@@ -50,7 +50,6 @@ public class ExpandedView {
     private ComboBox<String> rangeBox;
     private Label chartInfo;
     private TabPane tabs;
-    private Timeline drainerTl;
 
     public ExpandedView(MainViewModel vm,
                         BatteryHistoryService historyService,
@@ -110,13 +109,14 @@ public class ExpandedView {
         TabPane tabs = new TabPane();
         tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         tabs.getStyleClass().add("wbs-tabs");
-        tabs.setTabMinWidth(90);
+        tabs.setTabMinWidth(64);
         this.tabs = tabs;
 
         tabs.getTabs().addAll(
                 createStatusTab(),
                 createHealthTab(),
                 createProcessesTab(),
+                createInspectionTab(),
                 createSettingsTab(),
                 createAboutTab()
         );
@@ -168,19 +168,9 @@ public class ExpandedView {
         stage.showingProperty().addListener((o, was, is) -> {
             boolean showing = Boolean.TRUE.equals(is);
             vm.setWindowVisible(showing);
-            if (!showing && drainerTl != null) drainerTl.pause();
-            if (showing && drainerTl != null) drainerTl.play();
         });
         vm.setWindowVisible(stage.isShowing());
 
-        // Pause the 10s drainer timeline while hidden to avoid wasted work in tray
-        if (drainerTl != null) {
-            if (!stage.isShowing()) drainerTl.pause();
-            stage.showingProperty().addListener((o, was, is) -> {
-                if (Boolean.TRUE.equals(is)) drainerTl.play();
-                else drainerTl.pause();
-            });
-        }
         return stage;
     }
 
@@ -334,7 +324,7 @@ public class ExpandedView {
         optimizeCard.setPadding(new Insets(12));
         Label optTitle = new Label("Save Battery Now");
         optTitle.getStyleClass().add("card-title");
-        Label optDesc = new Label("Enable Windows Power Saver and lower brightness to 40%. No RAM trimming, no killing apps - your visible apps, games, and Windows shell are never touched, so no lag.");
+        Label optDesc = new Label("Enable Windows Power Saver and request 40% brightness on supported displays. Fullscreen games are excluded from dimming.");
         optDesc.setWrapText(true);
         optDesc.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         BatteryOptimizerService optimizer = new BatteryOptimizerService(vm.getPowerSaverService());
@@ -347,9 +337,8 @@ public class ExpandedView {
         drainerLabel.setWrapText(true);
         drainerLabel.setMaxWidth(Double.MAX_VALUE);
         // Refresh drainer every 10s (paused while window is hidden - see createStage)
-        drainerTl = new Timeline(new KeyFrame(Duration.seconds(10), ev -> drainerLabel.setText(optimizer.topDrainerSuggestion())));
+        Timeline drainerTl = new Timeline(new KeyFrame(Duration.seconds(10), ev -> drainerLabel.setText(optimizer.topDrainerSuggestion())));
         drainerTl.setCycleCount(Timeline.INDEFINITE);
-        drainerTl.play();
         Button optBtn = new Button("Optimize Now - Save Battery");
         optBtn.getStyleClass().add("primary-btn");
         optBtn.setMaxWidth(Double.MAX_VALUE);
@@ -408,7 +397,16 @@ public class ExpandedView {
             }
         }));
         autoRefresh.setCycleCount(Timeline.INDEFINITE);
-        autoRefresh.play();
+        var statusVisible = stage.showingProperty().and(stage.iconifiedProperty().not()).and(tab.selectedProperty());
+        statusVisible.addListener((o, old, visible) -> {
+            if (visible) {
+                drainerTl.play();
+                autoRefresh.play();
+            } else {
+                drainerTl.stop();
+                autoRefresh.stop();
+            }
+        });
 
         VBox chartCard = new VBox(8, chartHeader, chart, chartInfo, refreshChartBtn);
         chartCard.getStyleClass().add("card");
@@ -539,6 +537,8 @@ public class ExpandedView {
         Region hTrack = new Region(); hTrack.setStyle("-fx-background-color: -wbs-card-bg; -fx-background-radius: 6;"); hTrack.setPrefHeight(12);
         Region hFill = new Region(); hFill.setStyle("-fx-background-color: -wbs-accent-good; -fx-background-radius: 6;"); hFill.setPrefHeight(12);
         StackPane.setAlignment(hFill, Pos.CENTER_LEFT);
+        hFill.setMaxWidth(Region.USE_PREF_SIZE);
+        hFill.visibleProperty().bind(vm.healthPercentProperty().greaterThanOrEqualTo(0));
         hBar.getChildren().addAll(hTrack, hFill);
         Label hLeft = new Label("Health: --"); Label hRight = new Label("Cycles --");
         HBox hLabels = new HBox(8, hLeft, new Region(), hRight);
@@ -548,7 +548,7 @@ public class ExpandedView {
         // resize / maximize) - recomputing only on health changes left a stale bar
         Runnable updateHBar = () -> {
             int v = vm.healthPercentProperty().get();
-            if (v < 0) { hLeft.setText("Health: --"); hFill.setPrefWidth(0); return; }
+            if (v < 0) { hLeft.setText("Health: --"); hRight.setText("Cycles --"); hFill.setPrefWidth(0); return; }
             hLeft.setText("Health: " + v + "%");
             String cycles = vm.healthShortProperty().get();
             hRight.setText(cycles != null && cycles.contains("Cycles") ? cycles.substring(cycles.indexOf("Cycles")) : "Cycles --");
@@ -558,6 +558,7 @@ public class ExpandedView {
             hFill.setStyle("-fx-background-color: " + col + "; -fx-background-radius: 6;");
         };
         vm.healthPercentProperty().addListener((o, old, hp) -> updateHBar.run());
+        vm.healthShortProperty().addListener((o, old, label) -> updateHBar.run());
         liveHealthCard.widthProperty().addListener((o, old, w) -> updateHBar.run());
 
         // Wake-lock diagnostics (read-only): why battery drains / won't sleep well.
@@ -592,10 +593,9 @@ public class ExpandedView {
             }, "cause-finder");
             t.setDaemon(true); t.start();
         });
-        Label wakeHint = new Label("Read-only `powercfg /requests`. WBS never forces apps to release wake locks. (May need Administrator.)");
+        Label wakeHint = new Label("Read-only `powercfg /requests`. Pacekiln never forces apps to release wake locks. (May need Administrator.)");
         wakeHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); wakeHint.setWrapText(true);
         wakeCard.getChildren().addAll(wakeTitle, wakeNote, wakeRefresh, causeBtn, causeOut, wakeHint);
-        vm.refreshWakeLocks();
 
         box.getChildren().addAll(title, healthLabel, detailCard, liveHealthCard, standby, tipsCard, btnRow, wakeCard);
 
@@ -604,9 +604,52 @@ public class ExpandedView {
         tab.setContent(sp);
 
         // Initial load
-        Platform.runLater(() -> vm.refreshHealth());
+        tab.setOnSelectionChanged(e -> {
+            if (tab.isSelected()) {
+                tab.setOnSelectionChanged(null);
+                vm.refreshHealth();
+            }
+        });
 
         return tab;
+    }
+
+    private Tab createInspectionTab() {
+        TextArea report = new TextArea();
+        report.getStyleClass().add("inspection-report");
+        report.setEditable(false);
+        report.setWrapText(true);
+        report.setPromptText("Inspect this PC to see memory, storage and locally recorded battery history.");
+        Button inspect = new Button("Inspect this PC");
+        Button export = new Button("Export report");
+        export.disableProperty().bind(report.textProperty().isEmpty());
+        inspect.setOnAction(event -> {
+            inspect.setDisable(true);
+            var task = new javafx.concurrent.Task<String>() {
+                @Override protected String call() throws Exception {
+                    return WindowsInspection.report(historyService);
+                }
+            };
+            task.setOnSucceeded(e -> { report.setText(task.getValue()); inspect.setDisable(false); });
+            task.setOnFailed(e -> { inspect.setDisable(false); new Alert(Alert.AlertType.ERROR,
+                    "Inspection failed: " + task.getException().getMessage()).show(); });
+            Thread worker = new Thread(task, "inspection");
+            worker.setDaemon(true);
+            worker.start();
+        });
+        export.setOnAction(event -> {
+            var chooser = new javafx.stage.FileChooser();
+            chooser.setInitialFileName("Pacekiln-inspection.txt");
+            var target = chooser.showSaveDialog(stage);
+            if (target != null) {
+                try { java.nio.file.Files.writeString(target.toPath(), report.getText()); }
+                catch (java.io.IOException ex) { new Alert(Alert.AlertType.ERROR, ex.getMessage()).show(); }
+            }
+        });
+        VBox content = new VBox(10, new Label("Device inspection"), new HBox(8, inspect, export), report);
+        VBox.setVgrow(report, Priority.ALWAYS);
+        content.setPadding(new Insets(14));
+        return new Tab("Inspection", content);
     }
 
     private Tab createProcessesTab() {
@@ -842,7 +885,7 @@ public class ExpandedView {
         elevBtn.setDisable(elevated || onRestartAsAdmin == null);
         elevBtn.setOnAction(e -> {
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
-                    "Restart WBS with Administrator rights?\n\nA UAC prompt will appear. The elevated instance can throttle elevated and background-service processes too (full EcoQoS coverage).",
+                    "Restart Pacekiln with Administrator rights?\n\nA UAC prompt will appear. The elevated instance can throttle elevated and background-service processes too (full EcoQoS coverage).",
                     ButtonType.YES, ButtonType.NO);
             confirm.setHeaderText("Restart as Administrator");
             confirm.initOwner(stage);
@@ -1014,7 +1057,7 @@ public class ExpandedView {
                         String exe=com.batterysaver.util.AppExe.currentExePath();
                         if(exe==null){
                             new Alert(Alert.AlertType.WARNING,
-                                "Auto-start needs the installed WindowsBatterySaver.exe - this is a dev/JAR run.",
+                                "Auto-start needs the installed Pacekiln.exe - this is a dev/JAR run.",
                                 ButtonType.OK).showAndWait();
                         } else ss.enable(exe);
                     } else ss.disable();
@@ -1053,7 +1096,7 @@ public class ExpandedView {
         Label ver = new Label("Version " + AppConstants.VERSION);
         ver.setStyle("-fx-font-size: 12px; -fx-text-fill: -wbs-text-muted;");
 
-        Label desc = new Label("WBS is a cross-OEM Windows battery saver.\nNo vendor drivers required - uses standard Windows APIs\n(GetSystemPowerStatus, powercfg, WMI) and works on Dell, HP, Lenovo, Asus, etc.");
+        Label desc = new Label("Pacekiln is a cross-OEM Windows battery saver.\nNo vendor drivers required - uses standard Windows APIs\n(GetSystemPowerStatus, powercfg, WMI) and works on Dell, HP, Lenovo, Asus, etc.");
         desc.setWrapText(true);
         desc.setStyle("-fx-font-size: 11px;");
 
@@ -1102,7 +1145,7 @@ public class ExpandedView {
         sb.append(r.acKnown() ? (r.onAc() ? " | AC online" : " | on battery") : " | AC unknown");
         if (r.charging()) sb.append(" | charging");
         if (r.batterySaverOn()) sb.append(" | Windows Battery Saver ON");
-        sb.append("\nDrained last hour (real WBS samples): ").append(r.drainedInLastHour()).append("% | ").append(r.trend());
+        sb.append("\nBattery history: ").append(r.trend());
         if (!r.topCpu().isEmpty()) {
             sb.append("\nTop CPU (real; CPU != power):");
             int i = 0;

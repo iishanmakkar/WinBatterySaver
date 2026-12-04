@@ -59,14 +59,17 @@ public class WakeLockService {
 
     /** Parse which sections have any request. */
     public List<String> sectionsWithRequests() {
+        return sectionsWithRequests(powerRequests());
+    }
+
+    public static List<String> sectionsWithRequests(String raw) {
         List<String> out = new ArrayList<>();
-        String raw = powerRequests();
         if (raw == null) return out;
         String current = null;
         for (String line : raw.split("\\R")) {
             String l = line.trim();
             if (l.isEmpty()) { current = null; continue; }
-            if (l.endsWith(":") || l.toUpperCase().equals(l)) {
+            if (l.endsWith(":")) {
                 // section header like "DISPLAY:", "SYSTEM:", "AWAYMODE:", "EXECUTION:"
                 current = l.replace(":", "").trim();
                 continue;
@@ -96,7 +99,7 @@ public class WakeLockService {
             boolean finished = p.waitFor(4, TimeUnit.SECONDS);
             if (!finished) { p.destroyForcibly(); return null; }
             reader.join(300);
-            return sb.toString();
+            return p.exitValue() == 0 ? sb.toString() : null;
         } catch (Exception e) {
             return null;
         }

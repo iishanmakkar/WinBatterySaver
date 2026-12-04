@@ -11,7 +11,7 @@ import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
 
 /**
- * System tray manager - AWT SystemTray with WBS menu.
+ * System tray manager - AWT SystemTray with Pacekiln menu.
  * Handles: battery icon states, tooltip, power saver toggle, charge limit quick-pick, open/settings/about/exit.
  */
 public class TrayManager {
@@ -55,11 +55,11 @@ public class TrayManager {
         }
         tray = SystemTray.getSystemTray();
         System.out.println("Tray icons before: " + tray.getTrayIcons().length);
-        // Remove old WBS icons (ghost after crash)
+        // Remove old Pacekiln icons (ghost after crash)
         for (TrayIcon ti : tray.getTrayIcons()) {
             try {
-                if (ti.getToolTip() != null && ti.getToolTip().contains("WBS")) {
-                    System.out.println("Removing stale WBS tray icon");
+                if (ti.getToolTip() != null && ti.getToolTip().contains("Pacekiln")) {
+                    System.out.println("Removing stale Pacekiln tray icon");
                     tray.remove(ti);
                 }
             } catch (Exception ignored) {}
@@ -93,7 +93,7 @@ public class TrayManager {
         });
         menu.add(powerItem);
 
-        MenuItem open = new MenuItem("Open WBS");
+        MenuItem open = new MenuItem("Open Pacekiln");
         open.addActionListener(e -> Platform.runLater(onOpenExpanded));
         menu.add(open);
 
@@ -127,7 +127,7 @@ public class TrayManager {
 
         menu.addSeparator();
 
-        MenuItem exit = new MenuItem("Exit WBS");
+        MenuItem exit = new MenuItem("Exit Pacekiln");
         exit.addActionListener(e -> {
             if (onExit != null) {
                 // Run cleanup on FX thread; doExit handles Platform.exit + System.exit

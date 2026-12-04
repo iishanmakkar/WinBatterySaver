@@ -24,6 +24,7 @@ public class BatteryHistoryService {
     private List<Entry> cachedEntries = null;
     private long cacheAtMs = 0;
     private static final long CACHE_TTL_MS = 15_000;
+    private long lastTrimMs;
 
     public BatteryHistoryService() {
         String appData = System.getenv("APPDATA");
@@ -37,6 +38,7 @@ public class BatteryHistoryService {
     public Path getHistoryFile() { return historyFile; }
 
     public synchronized void append(int percent, boolean onAC) {
+        if (percent < 0 || percent > 100) return;
         try {
             Files.createDirectories(historyFile.getParent());
             boolean isNew = !Files.exists(historyFile);
@@ -47,10 +49,11 @@ public class BatteryHistoryService {
                 Files.writeString(historyFile, line, StandardOpenOption.APPEND);
             }
             cachedEntries = null; // invalidate - we just added data
-            // Periodic trim: if file >300KB, trim to 30 days
-            try {
-                if (Files.size(historyFile) > 300_000) trimTo30Days();
-            } catch (IOException ignored) {}
+            long now = System.currentTimeMillis();
+            if (now - lastTrimMs >= java.util.concurrent.TimeUnit.DAYS.toMillis(1)) {
+                lastTrimMs = now;
+                if (!isNew) trimTo30Days();
+            }
         } catch (IOException e) {
             System.err.println("BatteryHistory append failed: " + e.getMessage());
         }
@@ -74,8 +77,7 @@ public class BatteryHistoryService {
                     Instant t = Instant.parse(ts);
                     if (t.isAfter(cutoff)) kept.add(l);
                 } catch (Exception ignored) {
-                    // malformed line: keep if we can't parse
-                    kept.add(l);
+                    // Malformed timestamps cannot contribute to the retention window.
                 }
             }
             Path tmp = historyFile.resolveSibling(historyFile.getFileName() + ".tmp");
@@ -108,6 +110,7 @@ public class BatteryHistoryService {
                     try {
                         Instant ts = Instant.parse(parts[0].trim());
                         int pct = Integer.parseInt(parts[1].trim());
+                        if (pct < 0 || pct > 100 || !parts[2].trim().matches("(?i:0|1|true|false)")) continue;
                         boolean ac = parts[2].trim().equals("1") || parts[2].trim().equalsIgnoreCase("true");
                         out.add(new Entry(ts, pct, ac));
                     } catch (Exception ignored) {}
@@ -119,42 +122,29 @@ public class BatteryHistoryService {
         return cachedEntries;
     }
 
-    /**
-     * Returns drained percent in last hour (max - current, capped by range).
-     * With sparse data (<2 samples in the hour), widens the window up to 3 hours
-     * and prorates the drop to an hourly rate, so a fresh install still gets a
-     * meaningful estimate instead of a flat 0.
-     */
+    /** Sum observed drops between consecutive on-battery readings in the last hour. */
     public synchronized int drainedInLastHour() {
-        for (int hours = 1; hours <= 3; hours++) {
-            Instant windowAgo = Instant.now().minus(hours, ChronoUnit.HOURS);
-            List<Entry> window = readAll().stream()
-                    .filter(e -> e.timestamp().isAfter(windowAgo) && !e.onAC())
-                    .toList();
-            if (window.size() >= 2 || hours == 3) {
-                if (window.size() < 2) return 0;
-                int min = window.stream().mapToInt(Entry::percent).min().orElse(0);
-                int max = window.stream().mapToInt(Entry::percent).max().orElse(0);
-                int current = window.get(window.size() - 1).percent();
-                int drained = max - current;
-                if (drained < 0) drained = 0;
-                int range = max - min;
-                drained = Math.min(drained, range);
-                if (hours == 1) return drained;
-                // Prorate wider windows to an hourly figure
-                return Math.round(drained / (float) hours);
-            }
+        Instant now = Instant.now();
+        Instant cutoff = now.minus(1, ChronoUnit.HOURS);
+        List<Entry> rows = readAll();
+        int drop = 0;
+        boolean measured = false;
+        for (int i = rows.size() - 1; i > 0; i--) {
+            Entry after = rows.get(i);
+            Entry before = rows.get(i - 1);
+            if (after.timestamp().isBefore(cutoff)) break;
+            if (before.timestamp().isBefore(cutoff) || after.timestamp().isAfter(now)
+                    || after.timestamp().isBefore(before.timestamp()) || before.onAC() || after.onAC()) continue;
+            measured = true;
+            drop += Math.max(0, before.percent() - after.percent());
         }
-        return 0;
+        return measured ? drop : -1;
     }
 
     public synchronized String getTrendLabel() {
         int drained = drainedInLastHour();
-        if (drained == 0) {
-            List<Entry> all = readAll();
-            if (all.size() < 2) return "Not enough history yet";
-            return "Battery stable in last hour";
-        }
-        return "Battery drained " + drained + "% in the last hour";
+        if (drained < 0) return "Not enough recent on-battery history";
+        return drained == 0 ? "No observed drop in the last hour"
+                : "Observed drop: " + drained + " percentage points in the last hour";
     }
 }

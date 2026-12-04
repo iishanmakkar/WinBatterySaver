@@ -318,3 +318,8 @@
 }
 .button:focused { -fx-border-width: 1; }
 .table-row-cell:focused { -fx-border-color: -wbs-accent; -fx-border-width: 0 0 1 0; }
+.inspection-report {
+    -fx-control-inner-background: -wbs-card-bg;
+    -fx-text-fill: -wbs-text;
+    -fx-prompt-text-fill: -wbs-text-muted;
+}

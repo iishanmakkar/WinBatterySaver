@@ -3,8 +3,9 @@
 param([Parameter(Mandatory=$true)][string]$Thumbprint,
       [Parameter(Mandatory=$true)][string]$Path)
 
+$ErrorActionPreference = 'Stop'
 $sig = Get-AuthenticodeSignature -FilePath $Path
-if ($sig.Status -eq 'Valid') {
+if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Thumbprint -eq $Thumbprint -and $sig.TimeStamperCertificate) {
     Write-Output "AlreadySigned"
     exit 0
 }
@@ -12,6 +13,11 @@ if ($sig.Status -eq 'Valid') {
 $readAttr = Get-Item -LiteralPath $Path
 if ($readAttr.IsReadOnly) { $readAttr.IsReadOnly = $false }
 $result = Set-AuthenticodeSignature -FilePath $Path `
+    -HashAlgorithm SHA256 `
     -Certificate (Get-Item "Cert:\CurrentUser\My\$Thumbprint") `
     -TimestampServer 'http://timestamp.digicert.com'
 Write-Output $result.Status
+$signed = Get-AuthenticodeSignature -FilePath $Path
+if ($signed.Status -notin @('Valid','NotTrusted') -or $signed.SignerCertificate.Thumbprint -ne $Thumbprint -or !$signed.TimeStamperCertificate) {
+    throw "Expected timestamped signature missing or invalid on $Path ($($signed.Status))"
+}

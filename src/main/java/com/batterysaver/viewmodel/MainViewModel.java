@@ -164,13 +164,13 @@ public class MainViewModel {
                 Battery b = BatteryStatusService.getLastStatus();
                 int pct = b.getPercent();
                 boolean ac = b.isOnAC();
-                boolean ch = b.isChargingFlag() || (ac && pct >= 0 && pct < 100);
+                boolean ch = b.isChargingFlag();
 
                 // BatteryLifeTime is the DISCHARGE estimate; it is invalid while charging,
                 // so never present it as "time to full"
                 int remaining = b.getRemainingSeconds();
                 String timeStr = "";
-                if (!ac && remaining > 0 && remaining < Integer.MAX_VALUE) {
+                if (b.isAcKnown() && !ac && !b.isNoBatteryFlag() && remaining > 0 && remaining < Integer.MAX_VALUE) {
                     int h = remaining / 3600;
                     int m = (remaining % 3600) / 60;
                     if (h > 0) timeStr = h + "h " + m + "m";
@@ -179,19 +179,18 @@ public class MainViewModel {
 
                 // History trend - ONE read per tick (BatteryHistoryService caches parsed entries)
                 int drained = historyService.drainedInLastHour();
-                String trend = drained > 0
-                        ? "Battery drained " + drained + "% in the last hour"
-                        : "Battery stable in last hour";
                 String drain;
                 String fStatus;
-                if (ac && pct >= 100) { fStatus = "Fully charged"; drain = "Fully charged"; }
+                if (b.isNoBatteryFlag()) { fStatus = drain = "No battery detected"; }
+                else if (!b.isAcKnown()) { fStatus = drain = "Power source unknown"; }
+                else if (ac && pct >= 100) { fStatus = "Fully charged"; drain = "Fully charged"; }
                 else if (ac && ch && pct >= 0) {
                     fStatus = "Charging"; drain = "Charging";
-                } else {
+                } else if (ac) { fStatus = drain = "Plugged in"; } else {
                     if (drained > 0) {
-                        fStatus = "Draining " + drained + "%/hr";
+                        fStatus = "Observed drop: " + drained + " percentage points in the last hour";
                         drain = fStatus;
-                    } else if (trend.contains("stable")) {
+                    } else if (drained == 0) {
                         fStatus = "Battery stable";
                         drain = "Stable";
                     } else {
@@ -205,10 +204,11 @@ public class MainViewModel {
 
                 // Auto-saver AC transitions.
                 // Note: justUnplugged = (was AC, now battery); justPluggedIn = (was battery, now AC).
-                boolean justUnplugged = wasAcOnlineKnown && wasAcOnline && !ac;
-                boolean justPluggedIn = wasAcOnlineKnown && !wasAcOnline && ac;
-                wasAcOnlineKnown = true;
+                boolean justUnplugged = b.isAcKnown() && wasAcOnlineKnown && wasAcOnline && !ac;
+                boolean justPluggedIn = b.isAcKnown() && wasAcOnlineKnown && !wasAcOnline && ac;
+                wasAcOnlineKnown = b.isAcKnown();
                 wasAcOnline = ac;
+                if (ac && b.isAcKnown()) autoSaverFired = false;
                 // A threshold of 0 is the explicit "disabled" setting. Do not
                 // force a plan change merely because AC state changed.
                 boolean autoSaverEnabled = config.autoSaverAtPercent > 0;
@@ -542,7 +542,7 @@ public class MainViewModel {
         Thread t = new Thread(() -> {
             try {
                 WakeLockService.WakeReport r = wakeLockService.report();
-                String secs = String.join(", ", wakeLockService.sectionsWithRequests());
+                String secs = String.join(", ", WakeLockService.sectionsWithRequests(r.requests()));
                 String msg = r.available()
                         ? (secs.isEmpty() ? "No active wake requests." : "Active wake requests in: " + secs + ". " + r.note())
                         : r.note();

@@ -3,7 +3,6 @@ package com.batterysaver.service;
 import com.batterysaver.interop.Kernel32Ext;
 import com.batterysaver.interop.SystemPowerStatus;
 import com.batterysaver.model.Battery;
-import javafx.application.Platform;
 
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -29,7 +28,7 @@ public class BatteryStatusService {
                     // BatteryLifePercent is a BYTE: 0-100 = actual %, 255 = unknown
                     // Java byte is signed so 255 becomes -1; use toUnsignedInt()
                     int pctRaw = Byte.toUnsignedInt(status.BatteryLifePercent);
-                    b.setPercent(pctRaw == 255 ? -1 : pctRaw);
+                    b.setPercent(pctRaw <= 100 ? pctRaw : -1);
 
                     // ACLineStatus: 0=offline, 1=online, 255=unknown.
                     // Treat 255 as "no change" (keep last known) so a glitch doesn't
@@ -39,8 +38,7 @@ public class BatteryStatusService {
                     else if (acRaw == 0) b.setOnAC(false);
                     else b.setOnAC(lastBattery != null && lastBattery.isOnAC());
                     // acKnown: ACLineStatus 255 = unknown; keep last known
-                    if (acRaw == 255) b.setAcKnown(lastBattery != null && lastBattery.isAcKnown());
-                    else b.setAcKnown(true);
+                    b.setAcKnown(acRaw == 0 || acRaw == 1);
 
                     if (status.BatteryLifeTime >= 0) {
                         b.setRemainingSeconds(status.BatteryLifeTime);
@@ -48,6 +46,7 @@ public class BatteryStatusService {
 
                     // BatteryFlag is a BYTE bitmask - must use unsigned int for bitwise ops
                     int flag = Byte.toUnsignedInt(status.BatteryFlag);
+                    if (flag == 255) flag = 0; // unknown, not every flag at once
                     b.setHighFlag((flag & 1) != 0);
                     b.setLowFlag((flag & 2) != 0);
                     b.setCriticalFlag((flag & 4) != 0);
@@ -58,7 +57,7 @@ public class BatteryStatusService {
                     b.setBatterySaverFlag((sysFlag & 1) != 0);
 
                     lastBattery = b;
-                }
+                } else lastBattery = new Battery();
             } catch (Exception e) {
                 System.err.println("BatteryStatus poll error: " + e.getMessage());
             }

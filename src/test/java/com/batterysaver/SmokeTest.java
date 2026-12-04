@@ -94,7 +94,7 @@ public class SmokeTest {
         svc.append(100, true);
         svc.append(95, true);
         svc.append(90, false);
-        assertEquals(10, svc.drainedInLastHour());
+        assertEquals(-1, svc.drainedInLastHour(), "Isolated battery readings across AC cannot establish drain");
     }
 
     @Test

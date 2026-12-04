@@ -137,31 +137,10 @@ public class SettingsService {
     }
 
     private static Config loadFromJson() {
-        // Check portable path first, then AppData path (if portable not active, second is same)
-        Path portablePath = PortableMode.getConfigPath(java.util.List.of("--portable"));
-        Path installedPath = PortableMode.getConfigPath(java.util.List.of());
-        Path[] candidates = { portablePath, installedPath };
-        for (Path p : candidates) {
-            try {
-                if (Files.exists(p)) {
-                    String json = Files.readString(p);
-                    Config c = fromJson(json);
-                    if (c != null) return c;
-                }
-            } catch (Exception ignored) {}
-        }
-        // Also try whichever PortableMode currently resolves to (covers live mode)
+        Path path = PortableMode.getConfigPath();
         try {
-            Path live = PortableMode.getConfigPath();
-            if (Files.exists(live)) {
-                boolean alreadyTried = live.equals(portablePath) || live.equals(installedPath);
-                if (!alreadyTried) {
-                    String json = Files.readString(live);
-                    Config c = fromJson(json);
-                    if (c != null) return c;
-                }
-            }
-        } catch (Exception ignored) {}
+            if (Files.isRegularFile(path)) return fromJson(Files.readString(path));
+        } catch (java.io.IOException ignored) {}
         return null;
     }
 

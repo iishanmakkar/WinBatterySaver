@@ -121,7 +121,7 @@ public class EcoQosThrottleService {
         restoreAll(); // restore everything we changed; never touch others
     }
 
-    private void scanAndApply() {
+    private synchronized void scanAndApply() {
         if (!enabled) return;
         try {
             boolean gaming = GamingGuard.isGamingFullscreen();
@@ -134,7 +134,10 @@ public class EcoQosThrottleService {
             long foregroundPid = getForegroundProcessId();
             String foregroundExe = foregroundExeName(foregroundPid);
             Set<Long> visiblePids = VisibleWindows.visibleWindowPids();
-            if (visiblePids == null) return; // fail-safe: unknown visibility => no changes
+            if (visiblePids == null || foregroundPid <= 0 || foregroundExe.isEmpty()) {
+                restoreAll();
+                return;
+            }
             int selfSession = currentSessionId();
 
             int throttleAttempts = 0;
@@ -147,6 +150,12 @@ public class EcoQosThrottleService {
                 return; // can't enumerate safely -> change nothing this scan
             }
 
+            Set<Long> foregroundTree = new HashSet<>();
+            var foreground = ProcessHandle.of(foregroundPid);
+            if (foreground.isEmpty()) { restoreAll(); return; }
+            try (var descendants = foreground.get().descendants()) {
+                descendants.forEach(child -> foregroundTree.add(child.pid()));
+            } catch (RuntimeException ex) { restoreAll(); return; }
             for (ProcessHandle p : processes) {
                 if (!enabled) break;
                 long pid = p.pid();
@@ -154,7 +163,7 @@ public class EcoQosThrottleService {
                     String exeName = processExeName(p); // "" when unknown
                     boolean nameKnown = !exeName.isEmpty();
 
-                    boolean inForegroundTree = foregroundPid > 0 && ProcessTree.isInTree(pid, foregroundPid);
+                    boolean inForegroundTree = foregroundTree.contains(pid);
                     boolean hasVisibleWindow = visiblePids.contains(pid);
                     boolean protectedName = !nameKnown; // unknown handled in policy; also guard here
                     int sessionId = processSessionId(pid);
@@ -208,6 +217,7 @@ public class EcoQosThrottleService {
             // Prune dead pids (PID-reuse safety).
             currentlyThrottledPids.removeIf(pid -> !ProcessHandle.of(pid).isPresent());
             priorStates.keySet().removeIf(pid -> !ProcessHandle.of(pid).isPresent());
+            throttledStartTimes.keySet().retainAll(currentlyThrottledPids);
 
             // Lost the race with stop(): restore anything added after the clear.
             if (!enabled) restoreAll();
@@ -244,26 +254,27 @@ public class EcoQosThrottleService {
                 if (start == null) return false;
                 // Snapshot prior state (so restore can't clobber user/system settings).
                 PowerThrottlingState prior = new PowerThrottlingState();
-                try {
-                    if (kernel32.GetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, prior, prior.size())) {
-                        priorStates.put(pid, prior.copy());
-                    }
-                } catch (Throwable ignored) {}
+                if (!kernel32.GetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, prior, prior.size())) return false;
                 // Top-class: EcoQoS execution-speed + stop honoring timer-resolution requests.
                 // Falls back to execution-speed only where unsupported; restoration uses the snapshot.
                 PowerThrottlingState timer = PowerThrottlingState.throttleOnWithTimerResolution();
                 if (kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, timer, timer.size())) {
                     throttledStartTimes.put(pid, start);
+                    priorStates.put(pid, prior.copy());
                     return true;
                 }
                 PowerThrottlingState onState = PowerThrottlingState.throttleOn();
                 boolean ok = kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, onState, onState.size());
-                if (ok) throttledStartTimes.put(pid, start);
+                if (ok) {
+                    throttledStartTimes.put(pid, start);
+                    priorStates.put(pid, prior.copy());
+                }
                 return ok;
             } else {
                 java.time.Instant expected = throttledStartTimes.get(pid);
                 java.time.Instant current = ProcessHandle.of(pid).flatMap(ph -> ph.info().startInstant()).orElse(null);
-                if (expected != null && !expected.equals(current)) {
+                if (current == null || expected == null) return false;
+                if (!expected.equals(current)) {
                     priorStates.remove(pid);
                     throttledStartTimes.remove(pid);
                     return true; // old process exited; never touch the PID successor

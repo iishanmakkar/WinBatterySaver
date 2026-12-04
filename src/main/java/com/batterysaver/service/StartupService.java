@@ -12,12 +12,18 @@ import java.nio.file.Path;
  * Disabled/greyed out in portable mode.
  */
 public class StartupService {
-    private static final String KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    // Task Manager's per-app startup toggle lives here: a value named like ours
-    // with bit0 set in the first byte = user disabled autostart there. The Run
-    // key alone is NOT the whole truth - this key silently kills the launch.
-    private static final String APPROVED_KEY =
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    private final String KEY;
+    private final String APPROVED_KEY;
+
+    public StartupService() {
+        this("Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+    }
+
+    StartupService(String runKey, String approvalKey) {
+        KEY = runKey;
+        APPROVED_KEY = approvalKey;
+    }
     // Must match the name used by build.gradle's generateAutoStartScript, otherwise
     // two different Run entries can coexist and double-start the app.
     private static final String VALUE = "WindowsBatterySaver";
@@ -172,14 +178,7 @@ public class StartupService {
                 } else {
                     result = "enabled";
                 }
-                // The Run key is only half the story: if Task Manager's Startup tab
-                // (or an OEM cleanup tool) flagged the entry off, Windows skips the
-                // logon launch while every registry check still says "registered".
-                // The user's saved setting says ON, so clear the silent kill-switch.
-                if (isDisabledByTaskManager()) {
-                    removeApprovalFlag(VALUE);
-                    result += " + re-enabled (was switched off in Task Manager)";
-                }
+                if (isDisabledByTaskManager()) result += " (disabled in Task Manager)";
                 // Legacy flag entries only confuse Task Manager's list - clean them
                 if (hasLegacyApprovalEntry()) {
                     removeApprovalFlag(LEGACY_VALUE);

@@ -90,7 +90,7 @@ public class BatteryOptimizerService {
     public String topDrainerSuggestion() {
         try {
             Map<String, Double> top = ProcessUsageService.getTopCpuProcesses(1);
-            if (top.isEmpty()) return "No significant CPU usage - system idle.";
+            if (top.isEmpty()) return "CPU sample unavailable.";
             Map.Entry<String, Double> e = top.entrySet().iterator().next();
             String name = e.getKey();
             double cpu = e.getValue();

@@ -44,7 +44,7 @@ public final class SafetyPolicy {
      */
     public static final Set<String> PROTECTED_PROCESSES = Set.of(
             // This app (also matched by PID); names cover dev + packaged runs
-            "windowsbatterysaver.exe", "wbs.exe", "wbs", "batterysaver.exe",
+            "windowsbatterysaver.exe", "pacekiln.exe", "pacekiln", "wbs.exe", "wbs", "batterysaver.exe",
             "java.exe", "javaw.exe",
             // Idle + kernel + critical session processes (can't be opened anyway; belt + braces)
             "system", "system idle process", "registry", "memory compression",

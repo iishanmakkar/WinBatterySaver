@@ -23,7 +23,7 @@ public class PowerPlanService {
     private volatile long listCacheAt = 0;
 
     /** Standard GUID format; rejects anything else before handing it to powercfg. */
-    private static final Pattern GUID_RE = Pattern.compile("[0-9a-fA-F-]{36}");
+    private static final Pattern GUID_RE = Pattern.compile("(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
 
     public void setActivePlan(String guid) throws Exception {
         if (guid == null || guid.isBlank()) return;
@@ -84,8 +84,8 @@ public class PowerPlanService {
     private String getActivePlanGuidViaPowercfg() {
         String out = runCapture("powercfg", "/getactivescheme");
         if (out == null) return null;
-        Matcher m = Pattern.compile("([0-9a-fA-F-]{36})").matcher(out);
-        return m.find() ? m.group(1) : null;
+        Matcher m = GUID_RE.matcher(out);
+        return m.find() ? m.group() : null;
     }
 
     /**
@@ -112,37 +112,26 @@ public class PowerPlanService {
 
     private String getListOutputCached() {
         String cache = listCache;
-        if (cache != null && (System.currentTimeMillis() - listCacheAt) < LIST_CACHE_MS) {
+        if ((System.currentTimeMillis() - listCacheAt) < LIST_CACHE_MS) {
             return cache;
         }
         String out = runCapture("powercfg", "/list");
-        if (out != null) {
-            listCache = out;
-            listCacheAt = System.currentTimeMillis();
-        }
+        listCache = out;
+        listCacheAt = System.currentTimeMillis();
         return out;
     }
 
-    public void ensureAndActivatePowerSaver() throws Exception {
+    public String ensureAndActivatePowerSaver() throws Exception {
         // 1. A saver-named scheme already registered? activate and VERIFY.
         //    (Don't trust the exit code alone - verify the active GUID changed.)
         String existingSaverGuid = findPowerSaverGuidInList();
         if (existingSaverGuid != null && activatePlanVerified(existingSaverGuid)) {
-            return;
+            return existingSaverGuid;
         }
 
         // 2. Try the built-in Power Saver GUID (hidden-but-valid on Modern Standby)
-        if (activatePlanVerified(POWER_SAVER_DEFAULT)) {
-            return;
-        }
-
-        // 3. Last resort: duplicate the default saver scheme and activate the copy.
-        //    (Only reachable when the built-in GUID is genuinely unusable - never
-        //    create duplicates on the happy path.)
-        String duplicatedGuid = duplicatePowerSaverScheme();
-        if (duplicatedGuid != null) {
-            activatePlanVerified(duplicatedGuid);
-        }
+        return !POWER_SAVER_DEFAULT.equalsIgnoreCase(existingSaverGuid)
+                && activatePlanVerified(POWER_SAVER_DEFAULT) ? POWER_SAVER_DEFAULT : null;
     }
 
     public String findPowerSaverGuidInList() {
@@ -154,20 +143,9 @@ public class PowerPlanService {
                 // Locale-independent: a line naming the built-in saver GUID counts regardless of localized name.
                 boolean guidMatch = lower.contains(POWER_SAVER_DEFAULT);
                 if (guidMatch || lower.contains("saver") || lower.contains("eco")) {
-                    Matcher m = Pattern.compile("([0-9a-fA-F-]{36})").matcher(line);
-                    if (m.find()) return m.group(1);
+                    Matcher m = GUID_RE.matcher(line);
+                    if (m.find()) return m.group();
                 }
-            }
-        } catch (Exception ignored) {}
-        return null;
-    }
-
-    private String duplicatePowerSaverScheme() {
-        try {
-            String out = runCapture("powercfg", "-duplicatescheme", POWER_SAVER_DEFAULT);
-            if (out != null) {
-                Matcher m = Pattern.compile("([0-9a-fA-F-]{36})").matcher(out);
-                if (m.find()) return m.group(1);
             }
         } catch (Exception ignored) {}
         return null;

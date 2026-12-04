@@ -17,7 +17,7 @@ public class NotificationService {
         try {
             if (SystemTray.isSupported()) {
                 tray = SystemTray.getSystemTray();
-                icon = new TrayIcon(new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB), "WBS-notification");
+                icon = new TrayIcon(new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB), "Pacekiln-notification");
                 icon.setImageAutoSize(true);
             } else {
                 tray = null;
@@ -30,13 +30,13 @@ public class NotificationService {
     }
 
     private TrayIcon resolveIcon() {
-        // Prefer the shared TrayManager icon (tooltip starts with "WBS - ") over our
+        // Prefer the shared TrayManager icon (tooltip starts with "Pacekiln - ") over our
         // private blank one, avoiding duplicate/invisible tray icons.
         try {
             if (SystemTray.isSupported()) {
                 SystemTray t = SystemTray.getSystemTray();
                 for (TrayIcon ti : t.getTrayIcons()) {
-                    if (ti != icon && ti.getToolTip() != null && ti.getToolTip().startsWith("WBS - ")) {
+                    if (ti != icon && ti.getToolTip() != null && ti.getToolTip().startsWith("Pacekiln - ")) {
                         return ti;
                     }
                 }

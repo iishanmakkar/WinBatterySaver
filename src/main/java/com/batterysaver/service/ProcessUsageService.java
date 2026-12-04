@@ -73,39 +73,56 @@ public class ProcessUsageService {
         private final Map<Long, String> names = new ConcurrentHashMap<>();
         private volatile boolean running = false;
         private volatile boolean paused = false;
+        private long previousSampleNanos;
 
         synchronized void start() {
             if (running) return;
             if (scheduler.isShutdown() || scheduler.isTerminated()) scheduler = newScheduler();
             running = true;
-            snapshot(); // seed
-            scheduler.scheduleAtFixedRate(this::snapshot, INTERVAL_SECONDS, INTERVAL_SECONDS, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(this::snapshot, 0, INTERVAL_SECONDS, TimeUnit.SECONDS);
         }
 
-        synchronized void stop() { running = false; scheduler.shutdownNow(); }
+        synchronized void stop() {
+            running = false;
+            scheduler.shutdownNow();
+            clearSamples();
+        }
 
         boolean isRunning() { return running; }
 
-        void setPaused(boolean p) { this.paused = p; }
+        synchronized void setPaused(boolean p) {
+            if (p && !paused) clearSamples();
+            paused = p;
+        }
 
-        private void snapshot() {
+        private void clearSamples() {
+            previousSampleNanos = 0;
+            ring.clear();
+            prevCpu.clear();
+            names.clear();
+        }
+
+        private synchronized void snapshot() {
             if (!running || paused) return;
             try {
                 int cpus = Math.max(1, Runtime.getRuntime().availableProcessors());
-                long intervalMs = INTERVAL_SECONDS * 1000L;
+                long now = System.nanoTime();
+                long intervalMs = TimeUnit.NANOSECONDS.toMillis(now - previousSampleNanos);
+                previousSampleNanos = now;
                 Set<Long> alive = ConcurrentHashMap.newKeySet();
                 for (ProcessHandle ph : ProcessHandle.allProcesses().toList()) {
                     long pid = ph.pid();
                     alive.add(pid);
-                    Optional<Duration> cpuOpt = ph.info().totalCpuDuration();
+                    var info = ph.info();
+                    Optional<Duration> cpuOpt = info.totalCpuDuration();
                     if (cpuOpt.isEmpty()) continue;
                     Duration cur = cpuOpt.get();
                     Duration prev = prevCpu.put(pid, cur);
-                    String name = ph.info().command().orElse("pid:" + pid);
+                    String name = info.command().orElse("pid:" + pid);
                     int slash = Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/'));
                     if (slash >= 0) name = name.substring(slash + 1);
                     names.put(pid, name);
-                    if (prev == null) continue;
+                    if (prev == null || intervalMs <= 0) continue;
                     long deltaMs = cur.toMillis() - prev.toMillis();
                     if (deltaMs < 0) deltaMs = 0;
                     double pct = (deltaMs * 100.0) / intervalMs / cpus;

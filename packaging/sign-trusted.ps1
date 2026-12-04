@@ -1,7 +1,7 @@
 # WBS - trusted-CA code signing (the permanent fix for Smart App Control).
 #
 # Once the project has a real certificate-authority certificate, signing is:
-#   gradlew releaseBundle signTrusted -PsignPfx=C:\path\cert.pfx -PsignPfxPass=...
+#   .\gradlew.bat releaseBundle '-PsignPfx=C:\path\cert.pfx'
 # or call this script directly per file:
 #   powershell -File sign-trusted.ps1 -Pfx cert.pfx -PasswordEnv WBS_SIGN_PFX_PASS -Path some.exe
 #
@@ -31,4 +31,5 @@ if (-not $pass) { throw "PFX password not found in env var $PasswordEnv" }
 if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit $LASTEXITCODE" }
 
 $status = (Get-AuthenticodeSignature -FilePath $Path).Status
+if ($status -ne 'Valid') { throw "Signature verification failed on $Path ($status)" }
 Write-Output "SIGNED $Path -> $status"

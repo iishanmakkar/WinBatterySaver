@@ -25,35 +25,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnabledOnOs(OS.WINDOWS)
 public class StartupServiceTest {
 
-    private static final String KEY = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-    private static final String APPROVED_KEY =
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+    private static final String ROOT = "Software\\PacekilnTest-" + java.util.UUID.randomUUID();
+    private static final String KEY = ROOT + "\\Run";
+    private static final String APPROVED_KEY = ROOT + "\\Approved";
     private static final String VALUE = "WindowsBatterySaver";
     private static final String LEGACY = "BatterySaver";
-
-    private final StartupService ss = new StartupService();
-
+    private final StartupService ss = new StartupService(KEY, APPROVED_KEY);
     private static boolean runKeyWritable;
 
-    static {
-        try {
-            Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE, "writability-probe");
-            Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE);
-            runKeyWritable = true;
-        } catch (Throwable t) {
-            runKeyWritable = false;
-        }
+    @org.junit.jupiter.api.BeforeAll
+    static void createTestKeys() {
+        Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, KEY);
+        Advapi32Util.registryCreateKey(WinReg.HKEY_CURRENT_USER, APPROVED_KEY);
+        runKeyWritable = true;
     }
 
     @AfterEach
-    void restorePriorState() {
-        if (!runKeyWritable) return;
-        String prior = ss.getRegisteredCommand();
-        if (prior != null) {
-            Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE, prior);
-        } else {
-            ss.disable();
-        }
+    void resetTestValues() { ss.disable(); }
+
+    @org.junit.jupiter.api.AfterAll
+    static void removeTestKeys() {
+        for (String key : new String[]{KEY, APPROVED_KEY, ROOT})
+            Advapi32Util.registryDeleteKey(WinReg.HKEY_CURRENT_USER, key);
     }
 
     @Test
@@ -169,8 +162,8 @@ public class StartupServiceTest {
 
             // ensureRegistered (wants=true) must clear the silent kill-switch
             String result = ss.ensureRegistered(exe, true);
-            assertFalse(ss.isDisabledByTaskManager(), "ensureRegistered must re-enable a TM-disabled entry");
-            assertTrue(result.contains("re-enabled"), "result must report the heal: " + result);
+            assertTrue(ss.isDisabledByTaskManager(), "startup reconciliation must preserve the Windows preference");
+            assertTrue(result.contains("disabled in Task Manager"));
         } finally {
             // ensureRegistered may have already cleared the flag - delete only if present
             if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, APPROVED_KEY, VALUE)) {

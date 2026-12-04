@@ -1,17 +1,17 @@
 package com.batterysaver.constants;
 
 /**
- * Rebrand: Windows Battery Saver (WBS)
+ * Rebrand: Pacekiln
  */
 public final class AppConstants {
-    public static final String APP_NAME = "Windows Battery Saver";
-    public static final String APP_SHORT_NAME = "WBS";
-    public static final String APP_FULL_NAME = "Windows Battery Saver (WBS)";
+    public static final String APP_NAME = "Pacekiln";
+    public static final String APP_SHORT_NAME = "Pacekiln";
+    public static final String APP_FULL_NAME = "Pacekiln";
     // Single source of truth for the version. Keep in sync with build.gradle 'version'
     // (referenced by UpdateCheckService and all UI labels).
     public static final String VERSION = "1.0.3";
-    public static final String WINDOW_TITLE_EXPANDED = "WBS - Windows Battery Saver";
-    public static final String TRAY_TOOLTIP_PREFIX = "WBS";
+    public static final String WINDOW_TITLE_EXPANDED = "Pacekiln";
+    public static final String TRAY_TOOLTIP_PREFIX = "Pacekiln";
     public static final String GITHUB_REPO = "iishanmakkar/WinBatterySaver";
     // Developer's GitHub profile (About tab) - derived from the repo owner
     public static final String GITHUB_PROFILE = "iishanmakkar";
