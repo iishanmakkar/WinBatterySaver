@@ -360,14 +360,19 @@ task releaseBundle {
     dependsOn portableZip, signInstaller, signMsi
     doLast {
         def dist = file("$buildDir/dist")
+        def installerFiles = fileTree("$buildDir/jpackage-installer").matching { include '**/*.exe' }.files
+        def msiFiles = fileTree("$buildDir/jpackage-msi").matching { include '**/*.msi' }.files
+        if (installerFiles.empty || msiFiles.empty) {
+            throw new GradleException("Release packaging incomplete: installer EXE and MSI are both required (WiX/jpackage output missing).")
+        }
         // Stage installer exe + msi next to the zip for a single release folder
-        fileTree("$buildDir/jpackage-installer").matching { include '**/*.exe' }.each { f ->
+        installerFiles.each { f ->
             project.copy {
                 from f
                 into dist
             }
         }
-        fileTree("$buildDir/jpackage-msi").matching { include '**/*.msi' }.each { f ->
+        msiFiles.each { f ->
             project.copy {
                 from f
                 into dist

@@ -209,7 +209,10 @@ public class MainViewModel {
                 boolean justPluggedIn = wasAcOnlineKnown && !wasAcOnline && ac;
                 wasAcOnlineKnown = true;
                 wasAcOnline = ac;
-                if (justUnplugged) {
+                // A threshold of 0 is the explicit "disabled" setting. Do not
+                // force a plan change merely because AC state changed.
+                boolean autoSaverEnabled = config.autoSaverAtPercent > 0;
+                if (justUnplugged && autoSaverEnabled && !b.isNoBatteryFlag() && b.isAcKnown()) {
                     try {
                         String cur2 = powerPlanService.getActivePlanGuid();
                         boolean isAlreadySaver = powerPlanService.isPowerSaverGuid(cur2);
@@ -220,7 +223,7 @@ public class MainViewModel {
                     } catch (Exception e) {
                         System.err.println("Auto-saver failed: " + e.getMessage());
                     }
-                } else if (justPluggedIn) {
+                } else if (justPluggedIn && autoSaverEnabled) {
                     try {
                         if (powerSaverService.isActive()) {
                             powerSaverService.disable();
@@ -290,15 +293,17 @@ public class MainViewModel {
                 // Only trust "on battery" once the battery state is CONFIRMED (pct >= 0).
                 // The pre-first-poll default (ac=false, pct=-1) must not count as
                 // "on battery" - that briefly auto-throttled desktops/AC machines at startup.
-                boolean onBatteryConfirmed = !fAc && fPct >= 0;
+                boolean onBatteryConfirmed = !fNoBattery && fAcKnown && !fAc && fPct >= 0;
                 if (pollCfg.autoSaverAtPercent > 0 && onBatteryConfirmed) {
                     int threshold = pollCfg.autoSaverAtPercent;
                     if (!autoSaverFired && fPct <= threshold) {
                         try {
                             if (!isSaver) {
                                 powerSaverService.enable(pollCfg.dimPercent);
-                                isSaver = true; // EcoQoS wantAuto (below) sees it this tick
-                                autoSaverMsg = "Battery at " + fPct + "% - Power Saver enabled automatically. Background apps throttled for max runtime.";
+                                isSaver = powerSaverService.isActiveReal();
+                                if (isSaver) {
+                                    autoSaverMsg = "Battery at " + fPct + "% - Power Saver enabled automatically. Background apps throttled for max runtime.";
+                                }
                             }
                             autoSaverFired = true;
                         } catch (Exception e) {
@@ -497,6 +502,8 @@ public class MainViewModel {
                 previewHistory(), new BatteryHealthService(), new PowerSaverModeService(),
                 new ModernStandbyService(), new EcoQosThrottleService(), true);
         vm.ecoQosEnabled.set(false);
+        vm.healthText.set("Health: unavailable in screenshot preview");
+        vm.healthShort.set("Health: --");
         return vm;
     }
 
@@ -528,6 +535,10 @@ public class MainViewModel {
     public String runEnergyReportOnce() { return causeFinder.runEnergyReportOnce(); }
     /** Read-only: what is keeping the system awake (powercfg /requests). Never changes anything. */
     public void refreshWakeLocks() {
+        if (preview) {
+            wakeLockNote.set("Wake diagnostics unavailable in screenshot preview");
+            return;
+        }
         Thread t = new Thread(() -> {
             try {
                 WakeLockService.WakeReport r = wakeLockService.report();

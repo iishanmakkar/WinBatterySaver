@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
@@ -77,7 +78,13 @@ public class BatteryHistoryService {
                     kept.add(l);
                 }
             }
-            Files.write(historyFile, kept);
+            Path tmp = historyFile.resolveSibling(historyFile.getFileName() + ".tmp");
+            Files.write(tmp, kept, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(tmp, historyFile, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, historyFile, StandardCopyOption.REPLACE_EXISTING);
+            }
             cachedEntries = null; // file rewritten
         } catch (IOException e) {
             System.err.println("BatteryHistory trim failed: " + e.getMessage());
@@ -107,9 +114,9 @@ public class BatteryHistoryService {
                 }
             }
         } catch (IOException ignored) {}
-        cachedEntries = out;
+        cachedEntries = List.copyOf(out);
         cacheAtMs = System.currentTimeMillis();
-        return out;
+        return cachedEntries;
     }
 
     /**

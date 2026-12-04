@@ -60,25 +60,29 @@ public class ProcessUsageService {
     static class ProcessCpuSampler {
         private static final int INTERVAL_SECONDS = 15;
         private static final int WINDOW = 4;
-        private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        private volatile ScheduledExecutorService scheduler = newScheduler();
+        private static ScheduledExecutorService newScheduler() {
+            return Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "cpu-sampler");
             t.setDaemon(true);
             return t;
-        });
+            });
+        }
         private final Map<Long, Deque<Double>> ring = new ConcurrentHashMap<>();
         private final Map<Long, Duration> prevCpu = new ConcurrentHashMap<>();
         private final Map<Long, String> names = new ConcurrentHashMap<>();
         private volatile boolean running = false;
         private volatile boolean paused = false;
 
-        void start() {
+        synchronized void start() {
             if (running) return;
+            if (scheduler.isShutdown() || scheduler.isTerminated()) scheduler = newScheduler();
             running = true;
             snapshot(); // seed
             scheduler.scheduleAtFixedRate(this::snapshot, INTERVAL_SECONDS, INTERVAL_SECONDS, TimeUnit.SECONDS);
         }
 
-        void stop() { running = false; scheduler.shutdownNow(); }
+        synchronized void stop() { running = false; scheduler.shutdownNow(); }
 
         boolean isRunning() { return running; }
 

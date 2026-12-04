@@ -47,7 +47,9 @@ public final class VisibleWindows {
                 }
             }, null);
         } catch (Throwable t) {
-            // Enumeration failed (non-Windows / restricted) - return empty = no extra exemption
+            // Enumeration failure is an unsafe/unknown result. Callers must skip
+            // throttling rather than treating every process as a background app.
+            return null;
         }
         return pids;
     }

@@ -17,6 +17,7 @@ import java.awt.image.BufferedImage;
 import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Preview + screenshot harness.
@@ -30,6 +31,7 @@ import java.nio.file.Path;
 public final class ScreenshotMode {
 
     private static final String[] TABS = {"Status", "Health", "Processes", "Settings", "About"};
+    private static final AtomicInteger failures = new AtomicInteger();
 
     private ScreenshotMode() {}
 
@@ -76,7 +78,15 @@ public final class ScreenshotMode {
         }
 
         private static void captureTabs(ExpandedView view, Scene scene, Path dir, int idx) {
-            if (idx >= TABS.length) { Platform.exit(); return; }
+            if (idx >= TABS.length) {
+                for (String tab : TABS) {
+                    if (!Files.isRegularFile(dir.resolve("wbs-" + tab.toLowerCase() + ".png"))) failures.incrementAndGet();
+                }
+                if (failures.get() > 0) System.err.println("Screenshot mode failed: " + failures.get() + " tab(s) missing");
+                Platform.exit();
+                if (failures.get() > 0) System.exit(1);
+                return;
+            }
             String name = TABS[idx];
             view.selectTab(name);
             // two pulses so CSS + layout settle before snapshot
@@ -87,6 +97,7 @@ public final class ScreenshotMode {
                     writePng(img, out);
                     System.out.println("Wrote " + out);
                 } catch (Throwable t) {
+                    failures.incrementAndGet();
                     System.err.println("snapshot " + name + " failed: " + t);
                 }
                 // give layout a moment, then next tab

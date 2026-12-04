@@ -160,6 +160,9 @@ public final class SafetyPolicy {
     /** Convenience: normalize a user-entered exclusion to lowercase bare name. */
     public static String normalizeExclusion(String s) {
         if (s == null) return "";
-        return s.trim().toLowerCase(Locale.ROOT);
+        String value = s.trim();
+        if (value.isEmpty()) return "";
+        String name = com.batterysaver.util.ExeName.extract(value);
+        return (name.isEmpty() ? value : name).toLowerCase(Locale.ROOT);
     }
 }

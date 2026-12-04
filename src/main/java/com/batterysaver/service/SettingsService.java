@@ -5,6 +5,8 @@ import com.batterysaver.util.PortableMode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.prefs.Preferences;
 
 /**
@@ -103,7 +105,13 @@ public class SettingsService {
         try {
             Files.createDirectories(jsonPath.getParent());
             String json = toJson(cfg);
-            Files.writeString(jsonPath, json);
+            Path tmp = jsonPath.resolveSibling(jsonPath.getFileName() + ".tmp");
+            Files.writeString(tmp, json, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            try {
+                Files.move(tmp, jsonPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+                Files.move(tmp, jsonPath, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (Exception e) {
             System.err.println("SettingsService save JSON failed: " + e.getMessage());
         }
@@ -223,8 +231,9 @@ public class SettingsService {
         return m.find() ? Boolean.parseBoolean(m.group(1)) : def;
     }
     private static String extractString(String json, String key, String def) {
-        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
-        return m.find() ? m.group(1) : def;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(json);
+        if (!m.find()) return def;
+        return m.group(1).replace("\\\"", "\"").replace("\\\\", "\\");
     }
 
     /** For hotkey display: e.g. 0x0003 + 0x42 -> "Ctrl+Alt+B" */

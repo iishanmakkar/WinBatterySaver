@@ -45,7 +45,7 @@ public class BrightnessService {
         if (out == null) {
             throw new UnsupportedOperationException("Brightness control unsupported (PowerShell timed out or blocked by EDR)");
         }
-        if (out.contains("NO_WMI") || (!out.contains("OK") && out.isBlank())) {
+        if (!"OK".equalsIgnoreCase(out)) {
             throw new UnsupportedOperationException("Brightness control unsupported on this display");
         }
     }

@@ -114,6 +114,29 @@ public class ServiceUnitTest {
         assertTrue(back.ecoQosEnabled);
     }
 
+    @Test
+    void settingsJsonUnescapesStrings() {
+        SettingsService.Config c = new SettingsService.Config();
+        c.theme = "Light\\\"mode";
+        c.ecoQosWhitelistStr = "C:\\\\Games\\\\foo.exe";
+        SettingsService.Config back = SettingsService.fromJson(SettingsService.toJson(c));
+        assertEquals(c.theme, back.theme);
+        assertEquals(c.ecoQosWhitelistStr, back.ecoQosWhitelistStr);
+    }
+
+    @Test
+    void historyReadIsImmutable() throws Exception {
+        Path file = java.nio.file.Files.createTempFile("wbs-history", ".csv");
+        BatteryHistoryService history = new BatteryHistoryService(file);
+        history.append(80, false);
+        assertThrows(UnsupportedOperationException.class, () -> history.readAll().clear());
+    }
+
+    @Test
+    void exclusionNormalizesFullPath() {
+        assertEquals("foo.exe", SafetyPolicy.normalizeExclusion("C:\\\\Games\\\\foo.exe"));
+    }
+
     // â”€â”€ BatteryHistoryChart downsample â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test

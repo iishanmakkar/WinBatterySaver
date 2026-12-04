@@ -64,6 +64,7 @@ public class EcoQosThrottleService {
     /** Prior power-throttling state snapshot per PID, captured before we change it;
      *  restored verbatim on un-throttle (else reset ControlMask=0). */
     private final Map<Long, PowerThrottlingState> priorStates = new ConcurrentHashMap<>();
+    private final Map<Long, java.time.Instant> throttledStartTimes = new ConcurrentHashMap<>();
     private ScheduledExecutorService scheduler;
     private volatile boolean enabled = false;
     /** One-time diagnostic: every throttle attempt failed (EDR/permissions/OS). */
@@ -133,6 +134,7 @@ public class EcoQosThrottleService {
             long foregroundPid = getForegroundProcessId();
             String foregroundExe = foregroundExeName(foregroundPid);
             Set<Long> visiblePids = VisibleWindows.visibleWindowPids();
+            if (visiblePids == null) return; // fail-safe: unknown visibility => no changes
             int selfSession = currentSessionId();
 
             int throttleAttempts = 0;
@@ -166,7 +168,7 @@ public class EcoQosThrottleService {
 
                     // Only throttle processes in OUR interactive session (never session-0
                     // services or another user's session).
-                    boolean sameSession = sessionKnown && (selfSession < 0 || sessionId == selfSession);
+                    boolean sameSession = selfSession >= 0 && sessionKnown && sessionId == selfSession;
 
                     boolean shouldThrottle = nameKnown
                             && pid != SYSTEM_PROCESS_IDLE && pid != SYSTEM_PROCESS_SYSTEM
@@ -187,7 +189,8 @@ public class EcoQosThrottleService {
                         }
                     } else if (!shouldThrottle && currentlyThrottled) {
                         if (setThrottle(pid, false)) currentlyThrottledPids.remove(pid);
-                        else currentlyThrottledPids.remove(pid); // process may have exited; drop our record
+                        // Keep failed restores for the next scan; a transient access
+                        // denial must not leave a process throttled forever.
                     }
                 } catch (Throwable ignored) {
                     // A single process failing must never break the scan.
@@ -217,10 +220,11 @@ public class EcoQosThrottleService {
     /** Restore EcoQoS on everything we changed; never touch anything else. */
     private void restoreAll() {
         for (Long pid : new ArrayList<>(currentlyThrottledPids)) {
-            setThrottle(pid, false);
+            if (setThrottle(pid, false)) currentlyThrottledPids.remove(pid);
         }
-        currentlyThrottledPids.clear();
-        priorStates.clear();
+        // Failed restores remain tracked and are retried on the next scan/stop.
+        priorStates.keySet().removeIf(pid -> !currentlyThrottledPids.contains(pid));
+        throttledStartTimes.keySet().removeIf(pid -> !currentlyThrottledPids.contains(pid));
     }
 
     /** Apply/remove execution-speed throttling. Always opens+closes a fresh handle.
@@ -236,6 +240,8 @@ public class EcoQosThrottleService {
             if (h == null || WinBase.INVALID_HANDLE_VALUE.equals(h)) return false; // access denied / protected / gone
 
             if (on) {
+                java.time.Instant start = ProcessHandle.of(pid).flatMap(ph -> ph.info().startInstant()).orElse(null);
+                if (start == null) return false;
                 // Snapshot prior state (so restore can't clobber user/system settings).
                 PowerThrottlingState prior = new PowerThrottlingState();
                 try {
@@ -247,20 +253,30 @@ public class EcoQosThrottleService {
                 // Falls back to execution-speed only where unsupported; restoration uses the snapshot.
                 PowerThrottlingState timer = PowerThrottlingState.throttleOnWithTimerResolution();
                 if (kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, timer, timer.size())) {
+                    throttledStartTimes.put(pid, start);
                     return true;
                 }
                 PowerThrottlingState onState = PowerThrottlingState.throttleOn();
-                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, onState, onState.size());
+                boolean ok = kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, onState, onState.size());
+                if (ok) throttledStartTimes.put(pid, start);
+                return ok;
             } else {
-                PowerThrottlingState restore = priorStates.remove(pid);
+                java.time.Instant expected = throttledStartTimes.get(pid);
+                java.time.Instant current = ProcessHandle.of(pid).flatMap(ph -> ph.info().startInstant()).orElse(null);
+                if (expected != null && !expected.equals(current)) {
+                    priorStates.remove(pid);
+                    throttledStartTimes.remove(pid);
+                    return true; // old process exited; never touch the PID successor
+                }
+                PowerThrottlingState restore = priorStates.get(pid);
                 if (restore == null) restore = PowerThrottlingState.reset(); // ControlMask=0: system-managed
-                return kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, restore, restore.size());
+                boolean ok = kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, restore, restore.size());
+                if (ok) { priorStates.remove(pid); throttledStartTimes.remove(pid); }
+                return ok;
             }
         } catch (Throwable t) {
             return false;
         } finally {
-            // F-4: always drop our saved record for off-restores; never leak it onto a reused PID.
-            if (!on) { try { priorStates.remove(pid); } catch (Throwable ignored) {} }
             if (h != null && !WinBase.INVALID_HANDLE_VALUE.equals(h)) {
                 try { kernel32.CloseHandle(h); } catch (Throwable ignored) {}
             }

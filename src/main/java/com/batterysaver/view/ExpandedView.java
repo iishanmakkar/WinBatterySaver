@@ -522,8 +522,8 @@ public class ExpandedView {
         tipsTitle.getStyleClass().add("card-title");
         Label t1 = new Label("• Keep charge 20-80% (set limit 80% in Settings) - avoids stress, helps extend cycle life vs 0-100%");
         Label t2 = new Label("• Avoid heat >35°C - heat is #1 killer (don't game on cushion, keep vents clear)");
-        Label t3 = new Label("• Calibrate monthly: charge to 100%, discharge to 5%, then full charge - can fix % estimation");
-        Label t4 = new Label("• When unplugged, WBS auto-enables Power Saver + dims to 40%");
+        Label t3 = new Label("• Avoid routine deep discharges; calibrate only when the percentage estimate is clearly inaccurate");
+        Label t4 = new Label("• Optional: auto Power Saver on battery is configurable in Settings");
         Label t5 = new Label("• EnergyStar EcoQoS automatically throttles background apps ");
         for (Label l : new Label[]{t1,t2,t3,t4,t5}) { l.setWrapText(true); l.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text;"); }
         tipsCard.getChildren().addAll(tipsTitle, t1, t2, t3, t4, t5);

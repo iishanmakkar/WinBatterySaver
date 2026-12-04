@@ -4,7 +4,7 @@ Run on real Windows 10/11 laptop, standard (non-admin) account + admin account w
 
 ## Fresh install (no JDK)
 - [ ] `gradlew.bat jpackageAppImage` creates `build/jpackage` or `%TEMP%/BatterySaver` image.
-- [ ] `gradlew.bat jpackageExe` succeeds only if WiX installed (`choco install wixtoolset`); otherwise verify `zipImage` fallback.
+- [ ] `gradlew.bat jpackageSignedInstaller` succeeds only if WiX installed (`choco install wixtoolset`); otherwise verify `portableZip` fallback.
 - [ ] Installer runs standalone on machine with **no JDK** — app launches, shows battery % via `GetSystemPowerStatus`.
 
 ## AC plug/unplug (5s poll)
@@ -42,6 +42,6 @@ Run on real Windows 10/11 laptop, standard (non-admin) account + admin account w
 - [ ] Brightness EDR block: if antivirus blocks `powershell.exe`, `BrightnessService.java` returns `null` after 3s and UI shows unsupported state rather than hang.
 
 ## Release
-- [ ] Tag `v*` pushes GitHub Action `windows-latest` build (`release.yml`). Artifact `BatterySaver-installer` contains `.exe`.
+- [ ] Tag `v*` pushes the GitHub Action `windows-latest` build (`.github/workflows/ci.yml`). Release packaging requires both `.exe` and `.msi`; `portableZip` remains the no-WiX fallback.
 - [ ] Update check disabled by default; enable toggle + set `user/repo` slug, restart with internet → tray notice if newer tag exists (`UpdateCheckService.java`); offline → no crash.
 - [ ] Self-sign: `gradlew signExe` skips gracefully if `signtool` missing; document in `docs/signing.md`.

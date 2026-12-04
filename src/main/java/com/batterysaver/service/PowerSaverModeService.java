@@ -28,6 +28,7 @@ public class PowerSaverModeService {
     private boolean previousPlanKnown;     // could we read the original plan?
     private boolean previousPlanWasSaver;  // original was already Power Saver
     private int previousBrightness = -1;   // -1 = unknown
+    private int appliedBrightness = -1;    // value we actually asked Windows to apply
     private boolean brightnessChanged;     // did WE change brightness?
     private volatile boolean active = false;
 
@@ -68,11 +69,13 @@ public class PowerSaverModeService {
                 && !com.batterysaver.util.GamingGuard.isGamingFullscreen()) {
             try {
                 brightnessService.setBrightness(dimToPercent);
+                appliedBrightness = dimToPercent;
                 brightnessChanged = previousBrightness >= 0; // can only restore what we read
             } catch (Exception ignored) {}
         }
 
-        active = true;
+        // Do not claim ownership when Windows rejected the plan change.
+        active = isActiveReal();
     }
 
     public synchronized void disable() {
@@ -95,7 +98,13 @@ public class PowerSaverModeService {
         }
         // Restore brightness only if WE changed it and we recorded the original.
         if (brightnessChanged && previousBrightness >= 0) {
-            try { brightnessService.setBrightness(previousBrightness); }
+            try {
+                // Preserve a later user adjustment instead of overwriting it.
+                int current = brightnessService.getBrightness();
+                if (appliedBrightness < 0 || current == appliedBrightness) {
+                    brightnessService.setBrightness(previousBrightness);
+                }
+            }
             catch (Exception ignored) {}
         }
         active = false;
@@ -115,6 +124,7 @@ public class PowerSaverModeService {
         previousPlanWasSaver = false;
         previousBrightness = -1;
         brightnessChanged = false;
+        appliedBrightness = -1;
     }
 
     public boolean isBrightnessChanged() { return brightnessChanged; }
