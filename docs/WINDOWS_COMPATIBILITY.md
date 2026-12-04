@@ -24,7 +24,7 @@ is forced. Verified against Microsoft Learn/SDK docs.
 | `PowerSetActiveScheme` via `powercfg /setactive` (Power Saver) | always (not admin) | `powercfg` blocked → **no change**; `Power Saver` built-in GUID `a1841308-…`; `BALANCED` `381b4222-…`; **no-op safe** |
 | `powercfg /duplicatescheme` Power Saver (rare) | always | only if built-in saver GUID truly unusable; reused once; `powercfg /delete` cleanup; not on happy path |
 | `powercfg /batteryreport` battery health | always; **may need admin** | graceful `unavailable` / `elevation required`; own temp deleted; **read-only** |
-| `powercfg /requests` `/waketimers` `/lastwake` `/requestsoverride` `/devicequery` `/sleepstudy` `/energy` `/systemsleepdiagnostics` `/systempowerreport` `/srumutil` `/list` `/a` `/hibernate` | always; **may need admin** | **read-only**; graceful; honest note |
+| `powercfg /requests` `/waketimers` `/lastwake` `/requestsoverride` `/devicequery` `/sleepstudy` `/energy` `/systemsleepdiagnostics` `/systempowerreport` `/srumutil` `/list` `/a` `/hibernate` | always; **may need admin** | **read-only**; SleepStudy can be exported on explicit user click; no automatic report generation |
 | WMI `WmiMonitorBrightness` + `WmiMonitorBrightnessMethods.WmiSetBrightness` | always on supported displays | `UnsupportedOperationException`; brightness **unchanged**; **nothing restored that wasn't set**; not OEM/gamma; restore saved |
 | `SetThreadExecutionState` `ES_CONTINUOUS` clear | XP+ | safe |
 | `RegisterHotKey` global hotkey | always | `register` failure logged; app still runs; `Ctrl+Alt+B`; re-register |

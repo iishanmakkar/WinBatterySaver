@@ -26,7 +26,7 @@ modifies anything): `powercfg /requests`, `/waketimers`, `/lastwake`,
 `/requestsoverride`, `/devicequery wake_armed`, `/availablesleepstates`, `/a`,
 `/hibernate`, `/sleepstudy`, `/systemsleepdiagnostics`, `/systempowerreport`,
 `/energy`, `/batteryreport`, `/list`, `/srumutil`. **Sleep-drain honest note:**
-WBS detects Modern Standby + reports wake requests; it does **not** silently
+WBS detects Modern Standby + reports wake requests, and now offers a user-triggered export of Windows' own `powercfg /sleepstudy` report (real DRIPS/session drain, saved only to a path you choose; admin may be required); it does **not** silently
 edit sleep states or `PlatformAoAcOverride`, `DisableUserPresenceQos`, network
 wake, drivers, or hibernate policy. For those, WBS recommends documented
 admin steps; disabling Modern Standby (`PlatformAoAcOverride=0` → S3, then

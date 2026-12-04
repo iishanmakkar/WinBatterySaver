@@ -653,6 +653,34 @@ public class ExpandedView {
         report.setAccessibleHelp("Read-only local diagnostic report. No process is modified; no data is uploaded.");
         Button inspect = new Button("Inspect this PC");
         Button export = new Button("Export report");
+        Button sleepStudy = new Button("Export SleepStudy");
+        sleepStudy.getStyleClass().add("secondary-btn");
+        Label sleepStudyStatus = new Label("Modern Standby drain/DRIPS report; generated only when you request it. Administrator may be required.");
+        sleepStudyStatus.setWrapText(true);
+        sleepStudyStatus.getStyleClass().add("muted");
+        sleepStudy.setOnAction(event -> {
+            var chooser = new javafx.stage.FileChooser();
+            chooser.setTitle("Save Windows SleepStudy report");
+            chooser.setInitialFileName("Pacekiln-SleepStudy.html");
+            chooser.getExtensionFilters().add(new javafx.stage.FileChooser.ExtensionFilter("HTML report", "*.html"));
+            var target = chooser.showSaveDialog(stage);
+            if (target == null) return;
+            sleepStudy.setDisable(true);
+            sleepStudyStatus.setText("Windows is generating a real 7-day SleepStudy report…");
+            Thread worker = new Thread(() -> {
+                String status;
+                try {
+                    var saved = new SleepStudyService().generate(target.toPath(), 7);
+                    status = "SleepStudy saved: " + saved.toAbsolutePath();
+                } catch (Exception ex) {
+                    status = "SleepStudy unavailable: " + (ex.getMessage() == null ? ex.toString() : ex.getMessage());
+                }
+                final String result = status;
+                Platform.runLater(() -> { sleepStudyStatus.setText(result); sleepStudy.setDisable(false); });
+            }, "sleepstudy-export");
+            worker.setDaemon(true);
+            worker.start();
+        });
         export.disableProperty().bind(report.textProperty().isEmpty());
         inspect.setOnAction(event -> {
             inspect.setDisable(true);
@@ -683,14 +711,23 @@ public class ExpandedView {
         inspectionSubtitle.getStyleClass().add("hero-sub");
         Label inspectionScope = new Label("Reports Windows build, CPU count, current memory and disk capacity, plus battery history Pacekiln has actually recorded. A small local baseline supports later comparisons; no report is uploaded.");
         inspectionScope.setWrapText(true);
+        inspectionScope.setMaxWidth(Double.MAX_VALUE);
         inspectionScope.getStyleClass().add("muted");
         VBox scopeCard = new VBox(inspectionScope);
         scopeCard.getStyleClass().add("card");
         scopeCard.setPadding(new Insets(12));
-        VBox content = new VBox(10, inspectionTitle, inspectionSubtitle, scopeCard, new HBox(8, inspect, export), report);
-        VBox.setVgrow(report, Priority.ALWAYS);
+        FlowPane inspectionActions = new FlowPane(8, 8, inspect, export, sleepStudy);
+        inspectionActions.setPrefWrapLength(640);
+        VBox content = new VBox(10, inspectionTitle, inspectionSubtitle, scopeCard, inspectionActions, sleepStudyStatus, report);
         content.setPadding(new Insets(14));
-        return new Tab("Inspection", content);
+        content.setMaxWidth(Double.MAX_VALUE);
+        VBox.setVgrow(report, Priority.ALWAYS);
+        ScrollPane scroll = new ScrollPane(content);
+        scroll.setFitToWidth(true);
+        scroll.setStyle("-fx-background: transparent; -fx-background-color: transparent;");
+        Tab tab = new Tab("Inspection", scroll);
+        tab.setClosable(false);
+        return tab;
     }
 
     private Tab createProcessesTab() {
