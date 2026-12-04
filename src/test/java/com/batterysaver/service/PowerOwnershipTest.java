@@ -47,6 +47,42 @@ class PowerOwnershipTest {
         assertEquals(15, display.level);
     }
 
+    @Test void fullscreenSuspendsOwnedChangesAndResumesOnlyIfUserDidNotChangePlan() {
+        saver.enable(30);
+        assertEquals("saver", plans.current);
+        assertEquals(30, display.level);
+        saver.suspendForGaming();
+        assertEquals("original", plans.current);
+        assertEquals(65, display.level);
+        saver.resumeAfterGaming();
+        assertEquals("saver", plans.current);
+        assertEquals(30, display.level);
+
+        saver.suspendForGaming();
+        plans.current = "user choice during game";
+        saver.resumeAfterGaming();
+        assertEquals("user choice during game", plans.current);
+        assertEquals(65, display.level);
+    }
+
+    @Test void fullscreenDoesNotReapplyDimAfterUserChangedBrightness() {
+        display.level = 80;
+        saver.enable(30);
+        saver.suspendForGaming();
+        display.level = 55;
+        saver.resumeAfterGaming();
+        assertEquals("saver", plans.current);
+        assertEquals(55, display.level);
+    }
+
+    @Test void explicitOffCanDisablePreexistingWindowsPowerSaver() {
+        plans.current = "saver"; // selected before WBS started; WBS does not own it
+        saver.disable(); // automatic restore remains ownership-only
+        assertEquals("saver", plans.current);
+        assertTrue(saver.disableExplicitly()); // explicit user action can turn it off
+        assertEquals(PowerPlanService.BALANCED, plans.current);
+    }
+
     @Test void gamingAndUnknownPlan() {
         new PowerSaverModeService(plans, display, () -> true).enable(20);
         assertEquals("original", plans.current);

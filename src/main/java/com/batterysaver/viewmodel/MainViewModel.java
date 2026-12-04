@@ -167,6 +167,9 @@ public class MainViewModel {
                 int pct = b.getPercent();
                 boolean ac = b.isOnAC();
                 boolean ch = b.isChargingFlag();
+                boolean fullscreenGaming = com.batterysaver.util.GamingGuard.isGamingFullscreen();
+                if (fullscreenGaming) powerSaverService.suspendForGaming();
+                else powerSaverService.resumeAfterGaming();
 
                 // BatteryLifeTime is the DISCHARGE estimate; it is invalid while charging,
                 // so never present it as "time to full"
@@ -410,16 +413,24 @@ public class MainViewModel {
             String cur = powerPlanService.getActivePlanGuid();
             boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
             if (!isSaver) {
+                if (com.batterysaver.util.GamingGuard.isGamingFullscreen()) {
+                    Platform.runLater(() -> actionError.set("Power plan change skipped while a fullscreen game or presentation is active."));
+                    return;
+                }
                 powerSaverService.enable(config.dimPercent);
             } else {
-                powerSaverService.disable();
+                if (!powerSaverService.disableExplicitly()) {
+                    Platform.runLater(() -> actionError.set("Windows did not confirm the Power Saver restore. Try again or check power settings."));
+                    return;
+                }
             }
-            // Re-query after toggle to confirm
+            // Re-query after toggle to confirm; never report success from a request alone.
             String after = powerPlanService.getActivePlanGuid();
             boolean isNowSaver = powerPlanService.isPowerSaverGuid(after);
+            boolean succeeded = isNowSaver != isSaver;
             Platform.runLater(() -> {
                 powerSaverOn.set(isNowSaver);
-                actionError.set("");
+                actionError.set(succeeded ? "" : "Windows did not change the active power plan. Check permissions or OEM power policy.");
             });
         } catch (SecurityException se) {
             System.err.println("PowerSaver toggle blocked by security: " + se.getMessage());
