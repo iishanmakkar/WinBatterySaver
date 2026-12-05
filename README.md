@@ -2,6 +2,8 @@
 
 Pacekiln is a local battery and diagnostics utility for Windows 10 and 11 x64. It shares its name with [Pacekiln for macOS](https://github.com/iishanmakkar/mac-app).
 
+Hardware-specific controls are capability-gated. Pacekiln reports when Windows or an OEM exposes a supported interface. It does not claim universal firmware charge limits, fan curves, GPU switching, undervolting, or per-app wattage where Windows cannot provide them.
+
 ![Pacekiln Status tab](docs/screenshots/wbs-status.png)
 
 ## Features

@@ -23,7 +23,7 @@ Windows Battery Saver (WBS) is a **local** utility. It is **not** SaaS, it has
 - No process data, battery data, hardware IDs, or usage are shared.
 - No kernel driver; no memory reading; no process content inspection. It reads
   only process *names* and *tree* for safe exclusion.
-- No OEM cloud APIs for charging/brightness; standard Windows WMI/powercfg only.
+- No OEM cloud APIs. Standard Windows WMI/powercfg are used for supported local diagnostics and controls.
 
 ## Battery-health data
 

@@ -32,4 +32,16 @@ class WindowsInspectionTest {
         Files.writeString(csv, "2026-01-01T22:00:00Z,80,1\n2026-01-02T06:00:00Z,75,0\n");
         assertTrue(WindowsInspection.report(new BatteryHistoryService(csv)).contains("No qualifying"));
     }
+
+    @Test void capabilityReportNeverInventsHardwareSupport() {
+        var report = WindowsHardwareCapabilities.format(new WindowsHardwareCapabilities.Snapshot(
+                "ASUS", "Test", "Unavailable", "OEM firmware-dependent"));
+        assertTrue(report.contains("Energy Meter: Unavailable"));
+        assertTrue(report.contains("Charge control: OEM firmware-dependent"));
+    }
+
+    @Test void energyMeterProbeIsHonestAndBounded() {
+        String status = WindowsInspection.energyMeterStatus();
+        assertTrue(status.startsWith("available") || status.startsWith("unavailable"));
+    }
 }

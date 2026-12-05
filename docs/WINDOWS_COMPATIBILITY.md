@@ -71,6 +71,8 @@ is forced. Verified against Microsoft Learn/SDK docs.
 - Everything reversible, snapshot+restored, fail-safe, minimal own power, no self-listing, no self-keep-awake. 
 
 ## Not guaranteed (honest)
+
+OEM firmware controls such as charge caps, fan curves, GPU/MUX switching, undervolting, and vendor performance modes require a model-specific interface. Pacekiln reports standard Windows capabilities and does not write unsupported firmware settings.
 - **Measured battery savings / FPS** require real hardware; no fixed %. EcoQoS + `IGNORE_TIMER_RESOLUTION` are documented *hints*; effect varies. 
 - `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` full effect **Win11**; fallback. 
 - Built-in Power Saver scheme may be **hidden** on Modern Standby; `powercfg -duplicatescheme` fallback; GUID. **`powercfg /setactive` + `PlatformAoAc` + `Power Saver` may be restricted by enterprise policy / SAC / EDR; no-op safe.**

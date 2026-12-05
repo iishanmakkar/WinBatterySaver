@@ -718,7 +718,7 @@ public class ExpandedView {
         inspectionTitle.getStyleClass().add("hero-title");
         Label inspectionSubtitle = new Label("On-demand • read-only • local only");
         inspectionSubtitle.getStyleClass().add("hero-sub");
-        Label inspectionScope = new Label("Reports Windows build, CPU count, current memory and disk capacity, plus battery history Pacekiln has actually recorded. A small local baseline supports later comparisons; no report is uploaded.");
+        Label inspectionScope = new Label("Reports Windows build, device identity, memory, disk capacity, battery history, and hardware-dependent Energy Meter or charge-control availability. A small local baseline supports later comparisons; no report is uploaded.");
         inspectionScope.setWrapText(true);
         inspectionScope.setMaxWidth(Double.MAX_VALUE);
         inspectionScope.getStyleClass().add("muted");

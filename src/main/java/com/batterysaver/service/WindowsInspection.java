@@ -28,6 +28,8 @@ public final class WindowsInspection {
                 .append(" / ").append(volume.getTotalSpace() >> 30).append(" GiB");
         String build = windowsBuild();
         if (build != null) result.append("\nWindows build: ").append(build);
+        result.append("\nWindows Energy Meter counters: ").append(energyMeterStatus());
+        result.append('\n').append(WindowsHardwareCapabilities.format(WindowsHardwareCapabilities.read()));
         try {
             // The Windows volume serial distinguishes drives even when their letter changes.
             String serial = String.valueOf(volume.getAttribute("volume:vsn"));
@@ -59,6 +61,32 @@ public final class WindowsInspection {
             int revision = Advapi32Util.registryGetIntValue(WinReg.HKEY_LOCAL_MACHINE, key, "UBR");
             return build + "." + revision;
         } catch (RuntimeException | LinkageError unavailable) { return null; }
+    }
+
+    /**
+     * Capability probe only. Energy Meter counters are optional and hardware/OS
+     * dependent. No wattage is estimated when Windows does not expose them.
+     */
+    static String energyMeterStatus() {
+        if (!System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win")) {
+            return "unavailable (Windows only)";
+        }
+        Process process = null;
+        try {
+            process = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                    "if (Get-Counter -ListSet 'Energy Meter' -ErrorAction SilentlyContinue) { 'available' } else { 'unavailable' }")
+                    .redirectErrorStream(true).start();
+            if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroyForcibly();
+                return "unavailable (probe timed out)";
+            }
+            String output = new String(process.getInputStream().readAllBytes()).trim();
+            if (process.exitValue() == 0 && output.equalsIgnoreCase("available")) return "available";
+            return "unavailable";
+        } catch (Exception ex) {
+            if (process != null) process.destroyForcibly();
+            return "unavailable";
+        }
     }
 
     static synchronized String compareInspection(Path file, String serial, long used, String build, Instant now)
