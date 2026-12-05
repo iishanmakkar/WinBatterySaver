@@ -58,9 +58,8 @@ public final class ScreenshotMode {
                 cfg.chargeLimitEnabled = false;  // no notifications
                 cfg.autoStart = false;           // never touch autostart
 
-                MainViewModel vm = MainViewModel.forPreview(cfg);
-
-                BatteryHistoryService hist = new BatteryHistoryService(Files.createTempDirectory("wbs-shot").resolve("history.csv"));
+                BatteryHistoryService hist = new BatteryHistoryService(outDir.resolve(java.util.UUID.randomUUID() + ".csv"));
+                MainViewModel vm = MainViewModel.forPreview(cfg, hist);
                 // no fabricated data; temp history starts empty
                 ExpandedView view = new ExpandedView(vm, hist, new BatteryHealthService(),
                         () -> {}, () -> {}, () -> {}, () -> {});
@@ -80,7 +79,7 @@ public final class ScreenshotMode {
         private static void captureTabs(ExpandedView view, Scene scene, Path dir, int idx) {
             if (idx >= TABS.length) {
                 for (String tab : TABS) {
-                    if (!Files.isRegularFile(dir.resolve("wbs-" + tab.toLowerCase() + ".png"))) failures.incrementAndGet();
+                    if (!Files.isRegularFile(dir.resolve("wbs-" + tab.toLowerCase(java.util.Locale.ROOT) + ".png"))) failures.incrementAndGet();
                 }
                 if (failures.get() > 0) System.err.println("Screenshot mode failed: " + failures.get() + " tab(s) missing");
                 Platform.exit();
@@ -92,8 +91,9 @@ public final class ScreenshotMode {
             // two pulses so CSS + layout settle before snapshot
             Platform.runLater(() -> Platform.runLater(() -> {
                 try {
+                    if (!view.isTabSelected(name)) throw new IllegalStateException("Tab selection failed: " + name);
                     WritableImage img = scene.snapshot(new WritableImage((int) scene.getWidth(), (int) scene.getHeight()));
-                    File out = dir.resolve("wbs-" + name.toLowerCase() + ".png").toFile();
+                    File out = dir.resolve("wbs-" + name.toLowerCase(java.util.Locale.ROOT) + ".png").toFile();
                     writePng(img, out);
                     System.out.println("Wrote " + out);
                 } catch (Throwable t) {
@@ -115,7 +115,7 @@ public final class ScreenshotMode {
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                     bi.setRGB(x, y, pr.getArgb(x, y));
-            ImageIO.write(bi, "png", out);
+            if (!ImageIO.write(bi, "png", out)) throw new java.io.IOException("PNG encoder unavailable");
         }
 
         private static String outputDir(java.util.List<String> raw) {

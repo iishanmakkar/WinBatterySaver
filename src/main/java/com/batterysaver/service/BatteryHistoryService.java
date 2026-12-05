@@ -23,6 +23,8 @@ public class BatteryHistoryService {
     // 30-day CSV (tens of thousands of Instant.parse calls) every 5s is wasteful.
     private List<Entry> cachedEntries = null;
     private long cacheAtMs = 0;
+    private java.nio.file.attribute.FileTime cachedModified;
+    private long cachedSize = -1;
     private static final long CACHE_TTL_MS = 15_000;
     private long lastTrimMs;
 
@@ -100,7 +102,15 @@ public class BatteryHistoryService {
         List<Entry> out = new ArrayList<>();
         try {
             if (Files.exists(historyFile)) {
+                var attributes = Files.readAttributes(historyFile, java.nio.file.attribute.BasicFileAttributes.class);
+                if (cachedEntries != null && attributes.size() == cachedSize
+                        && attributes.lastModifiedTime().equals(cachedModified)) {
+                    cacheAtMs = System.currentTimeMillis();
+                    return cachedEntries;
+                }
                 List<String> lines = Files.readAllLines(historyFile);
+                cachedModified = attributes.lastModifiedTime();
+                cachedSize = attributes.size();
                 int start = (!lines.isEmpty() && lines.get(0).startsWith("timestamp")) ? 1 : 0;
                 for (int i = start; i < lines.size(); i++) {
                     String l = lines.get(i).trim();
@@ -115,8 +125,14 @@ public class BatteryHistoryService {
                         out.add(new Entry(ts, pct, ac));
                     } catch (Exception ignored) {}
                 }
+            } else {
+                cachedModified = null;
+                cachedSize = -1;
             }
-        } catch (IOException ignored) {}
+        } catch (IOException ignored) {
+            cachedModified = null;
+            cachedSize = -1;
+        }
         cachedEntries = List.copyOf(out);
         cacheAtMs = System.currentTimeMillis();
         return cachedEntries;

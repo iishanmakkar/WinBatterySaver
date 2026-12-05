@@ -190,6 +190,11 @@ public class ExpandedView {
         return url != null ? url.toExternalForm() : "";
     }
 
+    public boolean isTabSelected(String name) {
+        Tab selected = tabs.getSelectionModel().getSelectedItem();
+        return selected != null && name.equals(selected.getText());
+    }
+
     private Tab createStatusTab() {
         Tab tab = new Tab("Status");
         tab.setClosable(false);
@@ -436,6 +441,10 @@ public class ExpandedView {
                 autoRefresh.stop();
             }
         });
+        if (stage.isShowing() && tabs.getSelectionModel().getSelectedItem() == tab) {
+            drainerTl.play();
+            autoRefresh.play();
+        }
 
         VBox chartCard = new VBox(8, chartHeader, chart, chartInfo, refreshChartBtn);
         chartCard.getStyleClass().add("card");

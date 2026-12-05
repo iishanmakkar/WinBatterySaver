@@ -511,10 +511,11 @@ public class MainViewModel {
     }
 
     /** Preview/screenshot factory: no polling, no power reads, no OS changes. */
-    public static MainViewModel forPreview(SettingsService.Config cfg) {
+    public static MainViewModel forPreview(SettingsService.Config cfg, BatteryHistoryService history) {
+        if (history == null) history = new BatteryHistoryService(java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "pacekiln-preview-history.csv"));
         MainViewModel vm = new MainViewModel(
                 cfg != null ? cfg : new SettingsService.Config(),
-                previewHistory(), new BatteryHealthService(), new PowerSaverModeService(),
+                history, new BatteryHealthService(), new PowerSaverModeService(),
                 new ModernStandbyService(), new EcoQosThrottleService(), true);
         vm.ecoQosEnabled.set(false);
         vm.healthText.set("Health: unavailable in screenshot preview");
@@ -522,12 +523,10 @@ public class MainViewModel {
         return vm;
     }
 
-    private static BatteryHistoryService previewHistory() {
-        try {
-            return new BatteryHistoryService(java.nio.file.Files.createTempDirectory("wbs-preview").resolve("history.csv"));
-        } catch (Exception e) {
-            return new BatteryHistoryService(java.nio.file.Path.of(System.getProperty("java.io.tmpdir"), "wbs-preview-history.csv"));
-        }
+    /** Compatibility factory for callers that only need a visual preview. */
+    public static MainViewModel forPreview(SettingsService.Config cfg) {
+        return forPreview(cfg, new BatteryHistoryService(java.nio.file.Path.of(
+                System.getProperty("java.io.tmpdir"), "pacekiln-preview-history.csv")));
     }
 
     public void stop() {

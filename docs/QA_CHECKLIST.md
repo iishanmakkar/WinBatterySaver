@@ -3,7 +3,7 @@
 Run on real Windows 10/11 laptop, standard (non-admin) account + admin account where noted.
 
 ## Fresh install (no JDK)
-- [ ] `gradlew.bat jpackageAppImage` creates `build/jpackage` or `%TEMP%/BatterySaver` image.
+- [ ] `gradlew.bat jpackageAppImage` creates `build/jpackage-image/Pacekiln` with the bundled Java runtime.
 - [ ] `gradlew.bat jpackageSignedInstaller` succeeds only if WiX installed (`choco install wixtoolset`); otherwise verify `portableZip` fallback.
 - [ ] Installer runs standalone on machine with **no JDK** — app launches, shows battery % via `GetSystemPowerStatus`.
 
@@ -23,7 +23,7 @@ Run on real Windows 10/11 laptop, standard (non-admin) account + admin account w
 - [ ] Launch exe twice — second exits in <1s, first writes `focus-me.flag` (`SingleInstanceGuard.java:42`), focuses window within 2s via `Main.java` focus poller. Check `%APPDATA%\BatterySaver\.lock` held.
 
 ## Uninstall cleanup
-- [ ] Enable "Run at startup" (writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\BatterySaver` with `"path" --minimized`), verify via `reg query ... /v BatterySaver`.
+- [ ] Enable "Run at startup" (writes the compatibility registry value `WindowsBatterySaver` with `"path" --minimized`), verify via `reg query ... /v WindowsBatterySaver`.
 - [ ] Uninstall — Run key removed. If not automatic, document manual `StartupService.disable()` needed in uninstaller script (jpackage `win-shortcut` does not auto-clean Run).
 
 ## Standard (non-admin) account
