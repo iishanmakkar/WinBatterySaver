@@ -44,4 +44,4 @@ Run on real Windows 10/11 laptop, standard (non-admin) account + admin account w
 ## Release
 - [ ] Tag `v*` pushes the GitHub Action `windows-latest` build (`.github/workflows/ci.yml`). Release packaging requires both `.exe` and `.msi`; `portableZip` remains the no-WiX fallback.
 - [ ] Update check disabled by default; enable toggle + set `user/repo` slug, restart with internet → tray notice if newer tag exists (`UpdateCheckService.java`); offline → no crash.
-- [ ] Self-sign: `gradlew signExe` skips gracefully if `signtool` missing; document in `docs/signing.md`.
+- [ ] Signing: use `signInstaller` and `signMsi` for local self-signed builds, or `signTrusted` with a CA certificate. Verify both artifacts with `Get-AuthenticodeSignature`.

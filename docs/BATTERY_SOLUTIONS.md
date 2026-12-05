@@ -51,7 +51,7 @@ background, Chrome, telemetry, search indexing are common drains; WBS doesn't
 force-disable OEM apps (recommend Windows settings / Battery Saver).
 
 ### Common causes + safe responses
-- **Brightness** → WBS dims + idle-dims + restores; **Energy Saver −30%**
+- **Brightness** → Pacekiln dims + idle-dims + restores; Windows Energy Saver manages brightness according to Windows policy. No fixed savings percentage is claimed.
   (`SUB_ENERGYSAVER ESBRIGHTNESS`); dark mode; reduce transparency; recommend
   lowering refresh rate. (WBS doesn't change refresh rate/HDR/keyboard
   backlight/OEM.)

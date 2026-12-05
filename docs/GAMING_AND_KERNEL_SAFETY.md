@@ -23,7 +23,7 @@ Optionally, WBS can also (all restorable, user-initiated/opt-in):
 
 ## Gaming-laptop guarantees
 
-WBS is safe on gaming laptops (incl. hybrid-GPU / Optimus, anti-cheat,
+Pacekiln is designed for gaming laptops (including hybrid-GPU / Optimus and anti-cheat environments).
 fullscreen exclusive and borderless games):
 
 1. **Fullscreen game / presentation / busy = "do not disturb".** Using
@@ -31,7 +31,7 @@ fullscreen exclusive and borderless games):
    fullscreen D3D app, presentation mode, or busy session is active, WBS
    throttles **nothing**, restores everything it changed, **does not dim
    brightness**, and **does not force the Power Saver plan.** Battery saving
-   must never cost frames.
+   is designed to avoid foreground interference. Hardware validation is still required for frame-time claims.
 2. **Your game is never touched.** The foreground app, its exe-name siblings,
    its entire process tree, any app with a visible non-minimized window, and a
    built-in protected list are never throttled.
