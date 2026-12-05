@@ -76,8 +76,6 @@ public class Main extends Application {
                 System.err.println("IdleDimming failed: " + e.getMessage());
             }
         }
-        try { ProcessUsageService.startSampling(); } catch (Exception ignored) {}
-
         ModernStandbyService msService = new ModernStandbyService();
 
         // Single consolidated EcoQoS engine (Efficiency Mode). NOT started here: the

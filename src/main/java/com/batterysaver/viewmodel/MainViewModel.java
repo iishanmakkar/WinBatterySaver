@@ -503,7 +503,14 @@ public class MainViewModel {
      *  When hidden in tray, process sampling pauses (our own overhead drops). */
     public void setWindowVisible(boolean visible) {
         this.windowVisible = visible;
-        try { ProcessUsageService.setSamplingPaused(!visible); } catch (Throwable ignored) {}
+        try {
+            if (visible) {
+                ProcessUsageService.startSampling();
+                ProcessUsageService.setSamplingPaused(false);
+            } else {
+                ProcessUsageService.setSamplingPaused(true);
+            }
+        } catch (Throwable ignored) {}
     }
 
     public void updateConfig(SettingsService.Config newCfg) {
