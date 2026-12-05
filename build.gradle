@@ -137,7 +137,7 @@ task jpackageAppImage(type: Exec) {
 task makeSelfSignedCert {
     doLast {
         def out = new ByteArrayOutputStream()
-        def proc = new ProcessBuilder('powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+        def proc = new ProcessBuilder('powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass',
                 '-File', file('packaging/sign-cert.ps1').absolutePath)
             .redirectErrorStream(true)
             .start()
@@ -163,7 +163,7 @@ def signArtifact = { File target ->
         ? ['-File', file('packaging/sign-trusted.ps1').absolutePath, '-Pfx', pfx.toString(),
            '-PasswordEnv', (project.findProperty('signPfxPassEnv') ?: 'WBS_SIGN_PFX_PASS').toString()]
         : ['-File', file('packaging/sign-exe.ps1').absolutePath, '-Thumbprint', file('build/cert_thumbprint.txt').text.trim()]
-    def proc = new ProcessBuilder(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass'] + args + ['-Path', target.absolutePath])
+    def proc = new ProcessBuilder(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass'] + args + ['-Path', target.absolutePath])
         .redirectErrorStream(true).start()
     def output = proc.inputStream.text
     if (proc.waitFor() != 0) throw new GradleException("Signing failed for ${target.name}: ${output}")

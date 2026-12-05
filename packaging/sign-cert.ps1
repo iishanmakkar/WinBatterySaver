@@ -3,9 +3,12 @@
 $ErrorActionPreference = "Stop"
 $subject = "CN=Windows Battery Saver, O=WBS Open Source, C=IN"
 
-$existing = Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert |
+$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My','CurrentUser')
+$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+$existing = $store.Certificates |
     Where-Object { $_.Subject -eq $subject -and $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date) } |
     Sort-Object NotAfter -Descending | Select-Object -First 1
+$store.Close()
 
 if ($existing) {
     Write-Output "CERT_THUMBPRINT=$($existing.Thumbprint)"

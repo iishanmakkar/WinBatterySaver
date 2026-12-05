@@ -12,9 +12,14 @@ if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Thumbprint -eq $Thumbpri
 # jpackage marks the app-image launcher read-only - clear it or signing is denied
 $readAttr = Get-Item -LiteralPath $Path
 if ($readAttr.IsReadOnly) { $readAttr.IsReadOnly = $false }
+$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My','CurrentUser')
+$store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+$certificate = $store.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint } | Select-Object -First 1
+$store.Close()
+if (-not $certificate -or -not $certificate.HasPrivateKey) { throw "Signing certificate $Thumbprint not found in CurrentUser\\My" }
 $result = Set-AuthenticodeSignature -FilePath $Path `
     -HashAlgorithm SHA256 `
-    -Certificate (Get-Item "Cert:\CurrentUser\My\$Thumbprint") `
+    -Certificate $certificate `
     -TimestampServer 'http://timestamp.digicert.com'
 Write-Output $result.Status
 $signed = Get-AuthenticodeSignature -FilePath $Path
