@@ -1,7 +1,8 @@
 # Privacy
 
-Windows Battery Saver (WBS) is a **local** utility. It is **not** SaaS, it has
-**no accounts**, no telemetry, no analytics, no cloud, no servers.
+Pacekiln (formerly Windows Battery Saver, WBS) is a **local** utility. It is
+**not** SaaS, it has **no accounts**, no telemetry, no analytics, no cloud, no
+servers.
 
 ## What stays on your machine
 
@@ -11,8 +12,12 @@ Windows Battery Saver (WBS) is a **local** utility. It is **not** SaaS, it has
   cap. Never uploaded.
 - **Logs** — console/stderr on your own machine.
 - **Single-instance lock / focus flag** — `%APPDATA%\BatterySaver`. Local.
-- **`HKCU\...\Run` autostart** — written only if you enable it; removable; no
-  admin; no other registry changes.
+- **Inspection baseline** — `%APPDATA%\BatterySaver\inspection.properties`
+  (volume serial, used bytes, Windows build). Local only.
+- **`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` autostart** — autostart
+  is **ON by default** and self-heals the entry on each launch when enabled.
+  Turning it off in Settings removes it. No admin; the app may also clear
+  Task Manager's `StartupApproved` disabled flag. No HKLM writes.
 
 ## What it never does
 
@@ -22,7 +27,9 @@ Windows Battery Saver (WBS) is a **local** utility. It is **not** SaaS, it has
   Releases API for your chosen repo, and which doesn't send anything about you.
 - No process data, battery data, hardware IDs, or usage are shared.
 - No kernel driver; no memory reading; no process content inspection. It reads
-  only process *names* and *tree* for safe exclusion.
+  process names/command lines (to extract exe names), the process tree, session
+  IDs, window visibility, CPU times, and start times, only for safe exclusion
+  and the process list.
 - No OEM cloud APIs. Standard Windows WMI/powercfg are used for supported local diagnostics and controls.
 
 ## Battery-health data
@@ -33,6 +40,8 @@ is shown to you; not stored anywhere by WBS beyond local display.
 
 ## Your control
 
-Settings are local; exclusions list; you can stop WBS (it restores anything it
-changed); portable mode keeps everything next to the exe; nothing persists in
-Windows after WBS restores/exits.
+Settings are local; exclusions list; you can stop Pacekiln (it restores the
+power, brightness, and EcoQoS state it changed). Portable mode keeps the config
+next to the exe. After a normal exit your settings, history, inspection
+baseline, and autostart entry remain until you remove them; nothing Pacekiln
+changed for power management persists.

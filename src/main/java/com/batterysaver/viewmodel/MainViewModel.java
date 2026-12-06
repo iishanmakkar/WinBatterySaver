@@ -1,6 +1,5 @@
 package com.batterysaver.viewmodel;
 
-import com.batterysaver.constants.AppConstants;
 import com.batterysaver.model.Battery;
 import com.batterysaver.service.*;
 import javafx.application.Platform;
@@ -42,6 +41,8 @@ public class MainViewModel {
      *  binds to this, not to the intent, so it can never claim "ON" while stopped. */
     private final BooleanProperty ecoQosRunning = new SimpleBooleanProperty(false);
     private final IntegerProperty throttledCount = new SimpleIntegerProperty(0);
+    // Volatile mirror: the poller thread must never read a JavaFX property.
+    private volatile boolean ecoQosEnabledFlag;
     /** Last action error (user-visible); blank when the last action succeeded. */
     private final StringProperty actionError = new SimpleStringProperty("");
 
@@ -82,19 +83,37 @@ public class MainViewModel {
     private int lastPctForDrop = -1;
     // True when the window is showing; gates UI-only work (process list) and process sampling.
     private volatile boolean windowVisible = true;
+    // True only while the Processes tab is selected; gates process-row recomputation.
+    private volatile boolean processesTabVisible = false;
     private long lastDropCheckMs = 0;
     // True when the poller auto-started EcoQoS (vs the user starting it manually).
     // The poller only auto-STOPS what it auto-started - a manual "ON" is authoritative.
     private volatile boolean ecoQosAutoStarted = false;
+    // Serializes copy->save->swap config commits (Settings FX handler + tray EDT).
+    private final Object configLock = new Object();
     // Auto Power Saver at low battery: one-shot per discharge below the threshold;
     // re-arms when the battery recovers 5% above it (or AC connects).
     private volatile boolean autoSaverFired = false;
+    /** True when the auto-saver itself applied Power Saver, so plug-in may undo it. */
+    private volatile boolean autoSaverPlanApplied = false;
+    private long lastAutoSaverAttemptMs = 0;
     // Set by Main; receives sudden-drop messages for user-visible notification.
     private volatile Consumer<String> suddenDropListener;
     // Set by Main; receives auto-saver notifications ("Power Saver enabled at 18%").
     private volatile Consumer<String> autoSaverListener;
     // Serializes togglePowerSaver executions (button double-clicks, hotkey + poller).
     private final AtomicBoolean toggleInFlight = new AtomicBoolean(false);
+    // Serializes manual EcoQoS toggles (rapid ON/OFF clicks must not reorder) and
+    // lets the poller tell manual ownership apart from auto-start ownership.
+    private final java.util.concurrent.ExecutorService ecoQosToggleExecutor =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "ecoqos-toggle");
+                t.setDaemon(true);
+                return t;
+            });
+    private final java.util.concurrent.atomic.AtomicLong ecoQosManualGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+    private String lastPublishedKey;
     // Preview/screenshot mode: no polling, no power reads, no OS changes, NO fabricated data.
     private volatile boolean preview = false;
 
@@ -126,23 +145,27 @@ public class MainViewModel {
         // Runtime EcoQoS master switch starts from the SAVED setting - a user who
         // disabled EcoQoS must not get throttling back after a restart
         this.ecoQosEnabled.set(cfg.ecoQosEnabled);
+        this.ecoQosEnabledFlag = cfg.ecoQosEnabled;
+        // Keep the thread-safe mirror in sync however the property changes
+        // (Status button, Settings checkbox binding, poller).
+        this.ecoQosEnabled.addListener((o, old, v) -> this.ecoQosEnabledFlag = v);
         // Low-battery auto-saver is one-shot per discharge (autoSaverFired starts
         // false on purpose: launching already below the threshold SHOULD engage it -
         // it is a max-runtime safety net, and the 5s poll cadence is grace enough).
-        // Sync to real OS state on start, not cached flag (skipped in preview mode)
-        if (!preview) {
-            try {
-                String cur = powerPlanService.getActivePlanGuid();
-                boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
-                this.powerSaverOn.set(isSaver);
-            } catch (Exception e) {
-                this.powerSaverOn.set(powerSaverService.isActive());
-            }
-        }
-
-        // Standby note one-shot - powercfg spawn can take seconds, keep it off the FX
-        // thread so the first window paints immediately
+        // One-shot background init: sync to real OS power-plan state (not a cached
+        // flag) and read the standby note. Both can spawn powercfg for seconds, so
+        // they must never run on the FX thread before the first paint.
         Thread standbyInit = new Thread(() -> {
+            if (!preview) {
+                try {
+                    String cur = powerPlanService.getActivePlanGuid();
+                    boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
+                    Platform.runLater(() -> powerSaverOn.set(isSaver));
+                } catch (Exception e) {
+                    boolean active = powerSaverService.isActive();
+                    Platform.runLater(() -> powerSaverOn.set(active));
+                }
+            }
             try {
                 String note = modernStandbyService.getNote();
                 if (note != null) Platform.runLater(() -> standbyNote.set(note));
@@ -169,7 +192,8 @@ public class MainViewModel {
                 boolean ch = b.isChargingFlag();
                 boolean fullscreenGaming = com.batterysaver.util.GamingGuard.isGamingFullscreen();
                 if (fullscreenGaming) powerSaverService.suspendForGaming();
-                else powerSaverService.resumeAfterGaming();
+                else if (b.isAcKnown()) powerSaverService.resumeAfterGaming(ac);
+                // AC unknown (255): defer resume until AC state is known again.
 
                 // BatteryLifeTime is the DISCHARGE estimate; it is invalid while charging,
                 // so never present it as "time to full"
@@ -211,18 +235,24 @@ public class MainViewModel {
                 // Note: justUnplugged = (was AC, now battery); justPluggedIn = (was battery, now AC).
                 boolean justUnplugged = b.isAcKnown() && wasAcOnlineKnown && wasAcOnline && !ac;
                 boolean justPluggedIn = b.isAcKnown() && wasAcOnlineKnown && !wasAcOnline && ac;
-                wasAcOnlineKnown = b.isAcKnown();
-                wasAcOnline = ac;
-                if (ac && b.isAcKnown()) autoSaverFired = false;
+                // Keep the last KNOWN state across AC-unknown ticks: overwriting it
+                // with "unknown" permanently loses that plug/unplug transition.
+                if (b.isAcKnown()) {
+                    wasAcOnlineKnown = true;
+                    wasAcOnline = ac;
+                }
+                if (ac && b.isAcKnown()) { autoSaverFired = false; lastAutoSaverAttemptMs = 0; }
                 // A threshold of 0 is the explicit "disabled" setting. Do not
                 // force a plan change merely because AC state changed.
                 boolean autoSaverEnabled = config.autoSaverAtPercent > 0;
-                if (justUnplugged && autoSaverEnabled && !b.isNoBatteryFlag() && b.isAcKnown()) {
+                if (justUnplugged && autoSaverEnabled && !b.isNoBatteryFlag() && b.isAcKnown()
+                        && b.getPercent() >= 0 && b.getPercent() <= config.autoSaverAtPercent) {
                     try {
                         String cur2 = powerPlanService.getActivePlanGuid();
                         boolean isAlreadySaver = powerPlanService.isPowerSaverGuid(cur2);
                         if (!isAlreadySaver) {
                             powerSaverService.enable(config.dimPercent);
+                            autoSaverPlanApplied = powerSaverService.isActive();
                             System.out.println("Auto-saver: enabled Power Saver on unplug");
                         }
                     } catch (Exception e) {
@@ -230,10 +260,13 @@ public class MainViewModel {
                     }
                 } else if (justPluggedIn && autoSaverEnabled) {
                     try {
-                        if (powerSaverService.isActive()) {
+                        // Only undo what the auto-saver applied: a Power Saver the
+                        // USER turned on must survive plugging in.
+                        if (autoSaverPlanApplied && powerSaverService.isActive()) {
                             powerSaverService.disable();
                             System.out.println("Auto-saver: disabled Power Saver on AC reconnect");
                         }
+                        autoSaverPlanApplied = false;
                     } catch (Exception ignored) {}
                 }
 
@@ -284,7 +317,11 @@ public class MainViewModel {
                 boolean isSaver = false;
                 try {
                     String cur = powerPlanService.getActivePlanGuid();
-                    isSaver = powerPlanService.isPowerSaverGuid(cur);
+                    // null = genuinely unknown (JNA and powercfg both failed):
+                    // fall back to the service's own ownership view instead of
+                    // publishing a false "not saver".
+                    isSaver = cur != null ? powerPlanService.isPowerSaverGuid(cur)
+                                          : powerSaverService.isActiveReal();
                 } catch (Exception ignored) {
                     isSaver = powerSaverService.isActiveReal();
                 }
@@ -302,16 +339,24 @@ public class MainViewModel {
                 boolean onBatteryConfirmed = !fNoBattery && fAcKnown && !fAc && fPct >= 0;
                 if (pollCfg.autoSaverAtPercent > 0 && onBatteryConfirmed) {
                     int threshold = pollCfg.autoSaverAtPercent;
-                    if (!autoSaverFired && fPct <= threshold) {
+                    long nowAttempt = System.currentTimeMillis();
+                    // A fullscreen game must not consume the one-shot: retry once the
+                    // game ends (still below threshold) instead of skipping the rest
+                    // of the discharge. Failed attempts also back off 60s.
+                    if (!autoSaverFired && fPct <= threshold && !fullscreenGaming
+                            && nowAttempt - lastAutoSaverAttemptMs >= 60_000) {
+                        lastAutoSaverAttemptMs = nowAttempt;
                         try {
-                            if (!isSaver) {
-                                powerSaverService.enable(pollCfg.dimPercent);
-                                isSaver = powerSaverService.isActiveReal();
-                                if (isSaver) {
-                                    autoSaverMsg = "Battery at " + fPct + "% - Power Saver enabled automatically. Background apps throttled for max runtime.";
-                                }
+                            // Always call enable(): even when a saver plan is already
+                            // active, it can still own/apply the brightness dim.
+                            powerSaverService.enable(pollCfg.dimPercent);
+                            isSaver = powerSaverService.isActiveReal();
+                            if (isSaver) {
+                                autoSaverMsg = "Battery at " + fPct + "% - Power Saver " + (powerSaverService.isBrightnessChanged() ? "enabled automatically. Background apps throttled for max runtime." : "already active; low-battery saver engaged.");
                             }
-                            autoSaverFired = true;
+                            // Only consume the one-shot when the saver is really on.
+                            autoSaverFired = isSaver;
+                            autoSaverPlanApplied = powerSaverService.isActive();
                         } catch (Exception e) {
                             System.err.println("Auto-saver low-battery failed: " + e.getMessage());
                         }
@@ -326,14 +371,25 @@ public class MainViewModel {
                 // what we auto-started (a manual "ON" from the user is authoritative
                 // and survives AC transitions until they turn it off).
                 try {
-                    boolean wantAuto = this.ecoQosEnabled.get() && (onBatteryConfirmed || fSaver);
+                    boolean wantAuto = this.ecoQosEnabledFlag && (onBatteryConfirmed || fSaver);
+                    long manualGen = ecoQosManualGeneration.get();
                     if (wantAuto) {
                         if (!ecoQosThrottleService.isEnabled()) {
                             ecoQosThrottleService.start();
-                            ecoQosAutoStarted = true;
+                            // A manual OFF can land while start() runs: if the
+                            // master switch is now off, undo the start instead
+                            // of leaving the engine running with no owner.
+                            if (!ecoQosEnabledFlag) {
+                                ecoQosThrottleService.stop();
+                            } else if (ecoQosManualGeneration.get() == manualGen) {
+                                // Only own the auto-stop if no manual toggle intervened
+                                // (a manual ON leaves the engine running under manual ownership).
+                                ecoQosAutoStarted = true;
+                            }
                         }
                     } else {
-                        if (ecoQosAutoStarted && ecoQosThrottleService.isEnabled()) {
+                        if (ecoQosAutoStarted && ecoQosThrottleService.isEnabled()
+                                && ecoQosManualGeneration.get() == manualGen) {
                             ecoQosThrottleService.stop();
                         }
                         ecoQosAutoStarted = false;
@@ -351,28 +407,36 @@ public class MainViewModel {
                 }
                 int tc = ecoQosThrottleService != null ? ecoQosThrottleService.getThrottledCount() : 0;
                 final boolean fEcoQosRunning = ecoQosThrottleService.isEnabled();
-                Platform.runLater(() -> {
-                    batteryPercent.set(fPct);
-                    acOnline.set(fAc);
-                    noBattery.set(fNoBattery);
-                    acKnown.set(fAcKnown);
-                    windowsBatterySaverOn.set(fWindowsBatterySaver);
-                    charging.set(fCh);
-                    statusLine.set(fStatusFinal);
-                    drainLabel.set(fDrain);
-                    timeRemaining.set(fTime);
-                    powerSaverOn.set(fSaver);
-                    throttledCount.set(tc);
-                    ecoQosRunning.set(fEcoQosRunning);
-                    if (fSudden != null) {
-                        // Also surface as drainLabel until the next poll overwrites it
-                        drainLabel.set(fSudden);
-                    }
-                });
+                // Dirty-check: identical ticks (common while hidden on AC) must not
+                // wake the FX thread with a no-op runLater every 5 seconds.
+                String publishKey = fPct + "|" + fAc + "|" + fNoBattery + "|" + fAcKnown + "|"
+                        + fWindowsBatterySaver + "|" + fCh + "|" + fStatusFinal + "|" + fDrain + "|"
+                        + fTime + "|" + fSaver + "|" + tc + "|" + fEcoQosRunning + "|" + fSudden;
+                if (!publishKey.equals(lastPublishedKey)) {
+                    lastPublishedKey = publishKey;
+                    Platform.runLater(() -> {
+                        batteryPercent.set(fPct);
+                        acOnline.set(fAc);
+                        noBattery.set(fNoBattery);
+                        acKnown.set(fAcKnown);
+                        windowsBatterySaverOn.set(fWindowsBatterySaver);
+                        charging.set(fCh);
+                        statusLine.set(fStatusFinal);
+                        drainLabel.set(fDrain);
+                        timeRemaining.set(fTime);
+                        powerSaverOn.set(fSaver);
+                        throttledCount.set(tc);
+                        ecoQosRunning.set(fEcoQosRunning);
+                        if (fSudden != null) {
+                            // Also surface as drainLabel until the next poll overwrites it
+                            drainLabel.set(fSudden);
+                        }
+                    });
+                }
 
                 // Processes every other poll (~10s), only when a window is actually
                 // showing - never do work for a hidden tray app.
-                if (pollTick % 2 == 0 && windowVisible) {
+                if (pollTick % 2 == 0 && windowVisible && processesTabVisible) {
                     Map<String, Double> top = ProcessUsageService.getTopCpuProcesses(5);
                     Platform.runLater(() -> {
                         processRows.clear();
@@ -384,7 +448,9 @@ public class MainViewModel {
                     });
                 }
 
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable: an Error (JNA linkage, OOM) otherwise cancels the
+                // scheduled task permanently and freezes all UI state silently.
                 System.err.println("VM poll error: " + e.getMessage());
             }
         }, 0, 5, TimeUnit.SECONDS);
@@ -396,6 +462,7 @@ public class MainViewModel {
      * Double-clicks while a toggle is in flight are ignored.
      */
     public void togglePowerSaver() {
+        if (preview) return; // preview/screenshot mode must never change OS power state
         if (!toggleInFlight.compareAndSet(false, true)) return;
         Thread t = new Thread(() -> {
             try {
@@ -409,6 +476,9 @@ public class MainViewModel {
     }
 
     private void doTogglePowerSaver() {
+        // Clear first: the error property only fires on CHANGE, so the same
+        // failure twice in a row used to be silent.
+        Platform.runLater(() -> actionError.set(""));
         try {
             String cur = powerPlanService.getActivePlanGuid();
             boolean isSaver = powerPlanService.isPowerSaverGuid(cur);
@@ -427,10 +497,13 @@ public class MainViewModel {
             // Re-query after toggle to confirm; never report success from a request alone.
             String after = powerPlanService.getActivePlanGuid();
             boolean isNowSaver = powerPlanService.isPowerSaverGuid(after);
-            boolean succeeded = isNowSaver != isSaver;
+            // null plan = cannot verify: report unknown, not a false failure.
+            Boolean succeeded = after == null ? null : isNowSaver != isSaver;
             Platform.runLater(() -> {
-                powerSaverOn.set(isNowSaver);
-                actionError.set(succeeded ? "" : "Windows did not change the active power plan. Check permissions or OEM power policy.");
+                if (after != null) powerSaverOn.set(isNowSaver);
+                actionError.set(succeeded == null
+                        ? "Power plan changed, but Windows would not report the active plan - could not verify."
+                        : succeeded ? "" : "Windows did not change the active power plan. Check permissions or OEM power policy.");
             });
         } catch (SecurityException se) {
             System.err.println("PowerSaver toggle blocked by security: " + se.getMessage());
@@ -452,6 +525,10 @@ public class MainViewModel {
     }
 
     public void refreshHealth() {
+        refreshHealth(false);
+    }
+
+    public void refreshHealth(boolean forceRefresh) {
         // Preview/screenshot mode: never run `powercfg /batteryreport`.
         if (preview) { healthLoading.set(false); return; }
         Platform.runLater(() -> {
@@ -460,25 +537,47 @@ public class MainViewModel {
             healthText.set("Health: checking...");
             new Thread(() -> {
                 try {
-                    BatteryHealthService.Health h = healthService.getHealth();
+                    BatteryHealthService.Health h = healthService.getHealth(forceRefresh);
+                    // (finally below always clears healthLoading)
                     String cycles = h.cycleCount() < 0 ? "not reported" : String.valueOf(h.cycleCount());
-                String hp = h.healthPercent() < 0 ? "-" : String.format("%.0f%%", h.healthPercent());
-                String txt = String.format("Health: %s | Design %d mWh / Full %d mWh | Cycles %s",
-                        hp, h.designCapacityMwh(), h.fullChargeCapacityMwh(), cycles);
-                String detail = String.format("Design capacity: %d mWh\nFull charge capacity: %d mWh\nHealth: %s\nCycle count: %s",
-                        h.designCapacityMwh(), h.fullChargeCapacityMwh(), hp, cycles);
+                    String hpLabel = BatteryHealthService.healthLabel(h.healthPercent());
+                    String designStr = h.designCapacityMwh() > 0 ? h.designCapacityMwh() + " mWh" : "-- mWh";
+                    String fullStr = h.fullChargeCapacityMwh() > 0 ? h.fullChargeCapacityMwh() + " mWh" : "-- mWh";
+                    String txt = hpLabel + " | Design " + designStr + " / Full " + fullStr + " | Cycles " + cycles;
+                    StringBuilder detail = new StringBuilder();
+                    detail.append(hpLabel);
+                    detail.append("\nDesign capacity: ").append(designStr);
+                    detail.append("\nFull charge capacity: ").append(fullStr);
+                    detail.append("\nCycle count: ").append(cycles);
+                    if (h.source() != null && !h.source().isBlank()) detail.append("\nSource: ").append(h.source());
+                    if (h.reportTime() != null) detail.append("\nReport: ").append(h.reportTime());
+                    if (h.batteries() != null && !h.batteries().isEmpty()) {
+                        detail.append("\nBatteries:");
+                        for (BatteryHealthService.Battery b : h.batteries()) {
+                            detail.append("\n- ").append(b.name() == null || b.name().isBlank() ? "Battery" : b.name())
+                                    .append(": ").append(b.designCapacityMwh() > 0 ? b.designCapacityMwh() + " mWh" : "-- mWh")
+                                    .append(" / ").append(b.fullChargeCapacityMwh() > 0 ? b.fullChargeCapacityMwh() + " mWh" : "-- mWh")
+                                    .append(", cycles ").append(b.cycleCount() < 0 ? "not reported" : b.cycleCount())
+                                    .append(", ").append(BatteryHealthService.healthLabel(b.healthPercent()));
+                        }
+                    }
+                    if (h.estimateUnstable()) detail.append("\nEstimate: suspect above nominal; treat with caution.");
+                    if (h.chargeCapHint()) detail.append("\nPossible OEM charge limit based on observed charging plateau; check your vendor tool.");
+                    String detailText = detail.toString();
                 final int hpVal = h.healthPercent() < 0 ? -1 : (int)Math.round(h.healthPercent());
-                final String shortTxt = h.healthPercent() < 0 ? "Health: --" : "Health: " + hpVal + "% | Cycles " + cycles;
+                final String shortTxt = h.healthPercent() < 0 ? "Health: --" : hpLabel + " | Cycles " + cycles;
                 Platform.runLater(() -> {
                     healthText.set(txt);
-                    healthDetail.set(detail);
+                    healthDetail.set(detailText);
                     // healthShort FIRST: the Health tab reads it from a healthPercent
                     // listener, so it must be fresh before the listener fires
                     healthShort.set(shortTxt);
                     healthPercent.set(hpVal);
                     healthLoading.set(false);
                 });
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
+                // Throwable: an Error would otherwise leave healthLoading=true forever
+                // and the refresh button disabled for the rest of the session.
                 Platform.runLater(() -> {
                     String msg = ex.getMessage() != null ? ex.getMessage() : ex.toString();
                     if (msg.toLowerCase().contains("elevated") || msg.toLowerCase().contains("access")) {
@@ -502,6 +601,7 @@ public class MainViewModel {
     /** Called by the view when the window is shown/hidden; gates UI-only work.
      *  When hidden in tray, process sampling pauses (our own overhead drops). */
     public void setWindowVisible(boolean visible) {
+        if (preview) return; // preview must never start the real CPU sampler
         this.windowVisible = visible;
         try {
             if (visible) {
@@ -513,8 +613,31 @@ public class MainViewModel {
         } catch (Throwable ignored) {}
     }
 
+    public void setProcessesTabVisible(boolean visible) {
+        this.processesTabVisible = visible;
+    }
+
     public void updateConfig(SettingsService.Config newCfg) {
         this.config = newCfg;
+    }
+
+    /** Snapshot of the live config for copy-modify-save transactions. */
+    public SettingsService.Config copyConfigForUpdate() {
+        synchronized (configLock) {
+            return config.copy();
+        }
+    }
+
+    /**
+     * Atomically persists then swaps the live config. Returns false (and keeps
+     * the old live config) when the JSON write fails.
+     */
+    public boolean commitConfig(SettingsService.Config newCfg) {
+        synchronized (configLock) {
+            if (!SettingsService.save(newCfg)) return false;
+            this.config = newCfg;
+            return true;
+        }
     }
 
     /** Preview/screenshot factory: no polling, no power reads, no OS changes. */
@@ -550,11 +673,22 @@ public class MainViewModel {
 
     /** Deep, real cause finder. Nothing fabricated. */
     public CauseFinderService.CauseReport findCauses() {
+        if (preview) {
+            return new CauseFinderService.CauseReport(
+                    -1, false, false, false, false, false, -1, -1,
+                    "Diagnostics unavailable in screenshot preview",
+                    java.util.List.of(), null, null, null, null,
+                    java.util.List.of(), false, null,
+                    java.util.List.of("Diagnostics unavailable in screenshot preview"));
+        }
         return causeFinder.findCauses();
     }
 
     /** Run `powercfg /energy` once (read-only, temp deleted, NOT auto). Returns raw HTML or null. */
-    public String runEnergyReportOnce() { return causeFinder.runEnergyReportOnce(); }
+    public String runEnergyReportOnce() {
+        if (preview) return null;
+        return causeFinder.runEnergyReportOnce();
+    }
     /** Read-only: what is keeping the system awake (powercfg /requests). Never changes anything. */
     public void refreshWakeLocks() {
         if (preview) {
@@ -614,32 +748,46 @@ public class MainViewModel {
      * the master switch off (no auto-restart until re-enabled).
      */
     public void toggleEcoQos(boolean enable) {
+        if (preview) return; // preview must never throttle real processes
         ecoQosEnabled.set(enable);
+        ecoQosEnabledFlag = enable;
         ecoQosAutoStarted = false; // manual action - no longer "auto" state
-        if (ecoQosThrottleService != null) {
-            if (enable) {
-                if (!ecoQosThrottleService.isEnabled()) {
-                    // Start off the FX thread: it opens process handles system-wide
-                    Thread t = new Thread(() -> {
-                        ecoQosThrottleService.start();
-                        // Reflect reality as soon as the start completes (don't wait for the next poll tick)
-                        Platform.runLater(() -> ecoQosRunning.set(ecoQosThrottleService.isEnabled()));
-                    }, "ecoqos-toggle");
-                    t.setDaemon(true);
-                    t.start();
-                }
-            } else {
-                Thread t = new Thread(() -> {
-                    ecoQosThrottleService.stop();
-                    Platform.runLater(() -> ecoQosRunning.set(ecoQosThrottleService.isEnabled()));
-                }, "ecoqos-toggle");
-                t.setDaemon(true);
-                t.start();
+        // Persist the intent: a Status-tab OFF that only lived in memory came
+        // back ON after every restart.
+        synchronized (configLock) {
+            SettingsService.Config latest = config;
+            if (latest != null && latest.ecoQosEnabled != enable) {
+                SettingsService.Config copy = latest.copy();
+                copy.ecoQosEnabled = enable;
+                if (SettingsService.save(copy)) config = copy;
             }
+        }
+        long generation = ecoQosManualGeneration.incrementAndGet();
+        if (ecoQosThrottleService != null) {
+            // Single-thread executor: rapid ON/OFF clicks cannot reorder.
+            ecoQosToggleExecutor.submit(() -> {
+                try {
+                    if (generation != ecoQosManualGeneration.get()) return; // superseded
+                    if (enable) ecoQosThrottleService.start();
+                    else ecoQosThrottleService.stop();
+                } catch (Throwable t) {
+                    Platform.runLater(() -> actionError.set("Efficiency Mode toggle failed: " + t.getMessage()));
+                } finally {
+                    // Always refresh: a thrown start/stop used to leave the UI stale.
+                    Platform.runLater(() -> {
+                        ecoQosRunning.set(ecoQosThrottleService.isEnabled());
+                        throttledCount.set(ecoQosThrottleService.getThrottledCount());
+                    });
+                }
+            });
         }
     }
     public ObservableList<ProcessRow> getProcessRows() { return processRows; }
     public SettingsService.Config getConfig() { return config; }
+    /** True in --preview/--screenshot mode: the UI must stay inert. */
+    public boolean isPreview() { return preview; }
+    /** Thread-safe EcoQoS intent (never read the JavaFX property off the FX thread). */
+    public boolean isEcoQosEnabled() { return ecoQosEnabledFlag; }
 
     public String batteryColorClass(int pct) {
         if (pct < 0) return "battery-ring-unknown";

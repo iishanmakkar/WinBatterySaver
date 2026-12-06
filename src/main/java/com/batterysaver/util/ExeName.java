@@ -33,15 +33,23 @@ public final class ExeName {
             // Unquoted: the exe ends at ".exe" (or ".com"/".bat"/".cmd"/".scr") followed
             // by whitespace/quote/end. A naive first-space split turns "C:\Program Files\..."
             // into "program".
-            String lower = s.toLowerCase(Locale.ROOT);
-            int extEnd = findExtensionEnd(lower, s);
+            int extEnd = findExtensionEnd(s);
             if (extEnd >= 0) {
                 s = s.substring(0, extEnd);
-            } else {
-                int sp = s.indexOf(' ');
-                if (sp > 0) s = s.substring(0, sp);
-                int tab = s.indexOf('\t');
-                if (tab > 0) s = s.substring(0, tab);
+            } else if (s.indexOf(' ') >= 0 || s.indexOf('\t') >= 0) {
+                // No recognized extension: the argument delimiter is the whitespace
+                // followed by a '-' flag. Without one, spaced paths are ambiguous
+                // ("C:\Program Files\..." would guess "program") - fail safe unknown.
+                int delim = -1;
+                for (int i = 0; i < s.length(); i++) {
+                    char ch = s.charAt(i);
+                    if (ch == ' ' || ch == '\t') {
+                        String rest = s.substring(i + 1).trim();
+                        if (rest.startsWith("-")) { delim = i; break; }
+                    }
+                }
+                if (delim < 0) return "";
+                s = s.substring(0, delim);
             }
         }
         int slash = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
@@ -51,19 +59,22 @@ public final class ExeName {
 
     private static final String[] EXTS = {".exe", ".com", ".bat", ".cmd", ".scr"};
 
-    /** Index just past the executable extension, or -1. */
-    private static int findExtensionEnd(String lower, String orig) {
+    /**
+     * Index just past the executable extension, or -1. Scans the ORIGINAL
+     * string case-insensitively: lowercasing can change length (e.g. 'İ'),
+     * which made indices from the lowercase copy point at the wrong chars.
+     */
+    private static int findExtensionEnd(String orig) {
         int best = -1;
         for (String ext : EXTS) {
-            int dot = lower.indexOf(ext);
-            while (dot >= 0) {
-                int after = dot + ext.length();
+            for (int i = 0; i + ext.length() <= orig.length(); i++) {
+                if (!orig.regionMatches(true, i, ext, 0, ext.length())) continue;
+                int after = i + ext.length();
                 if (after >= orig.length() || orig.charAt(after) == ' ' || orig.charAt(after) == '"'
                         || orig.charAt(after) == '\t') {
                     if (best < 0 || after < best) best = after;
                     break;
                 }
-                dot = lower.indexOf(ext, dot + 1);
             }
         }
         return best;

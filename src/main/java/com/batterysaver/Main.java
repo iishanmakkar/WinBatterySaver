@@ -27,12 +27,13 @@ public class Main extends Application {
     private BatteryStatusService batteryService;
     private PowerSaverModeService powerSaver;
     private HotkeyService hotkeyService;
-    private IdleDimmingService idleService;
+    private volatile IdleDimmingService idleService; // swapped by the apply-settings thread
     private final NotificationService notifier = new NotificationService();
     private final ChargeLimitReminder chargeReminder = new ChargeLimitReminder();
-    private final BatteryHistoryService historyService = new BatteryHistoryService();
+    private BatteryHistoryService historyService; // created in start() after portable detection
     private final BatteryHealthService healthService = new BatteryHealthService();
     private EcoQosThrottleService ecoQosThrottleService;
+    private PowerEventsService powerEvents;
 
     private MainViewModel viewModel;
     private ExpandedView expandedView;
@@ -40,12 +41,24 @@ public class Main extends Application {
     private WindowCoordinator windowCoordinator;
 
     private static volatile PowerSaverModeService instancePowerSaver;
+    private static volatile EcoQosThrottleService instanceEcoQos;
+    private static volatile MainViewModel instanceViewModel;
+    private static volatile IdleDimmingService instanceIdle;
 
     private ScheduledExecutorService focusPoller;
     private ScheduledExecutorService historyPoller;
 
     private boolean minimizedArg = false;
     private final java.util.concurrent.atomic.AtomicBoolean shutdownOnce = new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicLong settingsApplyGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+    private volatile boolean shuttingDown = false;
+    private final java.util.concurrent.ExecutorService settingsApplyExecutor =
+            Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "apply-settings");
+                t.setDaemon(true);
+                return t;
+            });
     private boolean firstCloseToTray = true;
     private Stage expandedStage;
 
@@ -61,16 +74,42 @@ public class Main extends Application {
         minimizedArg = raw.stream().anyMatch(a -> a.equalsIgnoreCase("--minimized") || a.equalsIgnoreCase("-minimized"));
 
         boolean isPortable = PortableMode.isPortable(raw);
+        historyService = new BatteryHistoryService(); // portable-aware path (arg already cached)
         SettingsService.Config cfg = SettingsService.load();
+
+        // Undo power-plan/brightness changes left by a crash or forced kill
+        // (taskkill /F runs no shutdown hooks). Before any poller starts.
+        try {
+            PowerOwnershipJournal.reconcile(new PowerPlanService(), new BrightnessService());
+        } catch (Throwable t) {
+            System.err.println("Power ownership recovery failed: " + t.getMessage());
+        }
 
         // Services
         batteryService = new BatteryStatusService();
+
+        // Event-driven power notifications (documented Win32 API): AC/percent/
+        // display/away-mode/saver/plan changes and suspend/resume. The 5 s
+        // pollers stay as a safety net, but transitions are now seen instantly.
+        powerEvents = new PowerEventsService();
+        powerEvents.start(ev -> {
+            switch (ev) {
+                case AC_OR_BATTERY, BATTERY_PERCENT, POWER_STATUS_CHANGED, BATTERY_SAVER ->
+                        BatteryStatusService.refreshNow();
+                case RESUME -> {
+                    IdleDimmingService idle = idleService;
+                    if (idle != null) idle.onResume();
+                }
+                default -> { }
+            }
+        });
         powerSaver = new PowerSaverModeService();
         instancePowerSaver = powerSaver;
 
         if (cfg.idleDimmingEnabled) {
             try {
                 idleService = new IdleDimmingService(new BrightnessService(), cfg.idleMinutes, cfg.dimPercent, 100);
+                instanceIdle = idleService;
                 idleService.start();
             } catch (Exception e) {
                 System.err.println("IdleDimming failed: " + e.getMessage());
@@ -85,8 +124,10 @@ public class Main extends Application {
         // construction (see EcoQosThrottleService + SafetyPolicy).
         ecoQosThrottleService = new EcoQosThrottleService();
         ecoQosThrottleService.setUserWhitelist(cfg.ecoQosWhitelistStr);
+        instanceEcoQos = ecoQosThrottleService;
 
         viewModel = new MainViewModel(cfg, historyService, healthService, powerSaver, msService, ecoQosThrottleService);
+        instanceViewModel = viewModel;
 
         // Window coordinator - single owner for visibility + positioning
         windowCoordinator = new WindowCoordinator();
@@ -108,11 +149,13 @@ public class Main extends Application {
                 this::showAboutTab,          // About
                 this::doExit,                // Exit Pacekiln
                 this::togglePowerSaver);
+        boolean trayOk = false;
         try {
-            trayManager.install();
+            trayOk = trayManager.install();
         } catch (Exception e) {
             System.err.println("Tray install failed: " + e.getMessage());
         }
+        final boolean trayAvailable = trayOk;
 
         // Sudden-drop detection -> user-visible toast (was console-only)
         viewModel.setSuddenDropListener(msg -> notifier.showWarning("Sudden battery drop", msg));
@@ -122,7 +165,8 @@ public class Main extends Application {
         // When the main window is hidden, action errors (e.g. Power Saver blocked by
         // policy) surface as a tray toast; ExpandedView shows the alert when visible.
         viewModel.actionErrorProperty().addListener((o, old, err) -> {
-            if (err != null && !err.isBlank() && expandedStage != null && !expandedStage.isShowing()) {
+            if (err != null && !err.isBlank() && expandedStage != null
+                    && (!expandedStage.isShowing() || expandedStage.isIconified())) {
                 trayManager.showMessage("Pacekiln action failed", err);
             }
         });
@@ -154,7 +198,9 @@ public class Main extends Application {
                     chargeReminder.check(pct, isCharging, liveConfig.chargeLimitPercent, notifier);
                 }
                 checkLowBattery(pct, onAc, liveConfig);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable, like the other pollers: an Error escaping a
+                // scheduleAtFixedRate task cancels it forever.
                 System.err.println("history poll error: " + e.getMessage());
             }
         }, 5, 30, TimeUnit.SECONDS);
@@ -162,6 +208,8 @@ public class Main extends Application {
         // the poller's first tick doesn't append a duplicate sample and no file I/O
         // happens on the FX thread
         Thread historySeed = new Thread(() -> {
+            // 30-day trim reads/rewrites the whole CSV: never on the FX thread.
+            try { historyService.trimTo30Days(); } catch (Exception ignored) {}
             try {
                 var b = BatteryStatusService.getLastStatus();
                 if (b.isAcKnown() && !b.isNoBatteryFlag() && b.getPercent() >= 0)
@@ -179,19 +227,28 @@ public class Main extends Application {
             try {
                 var flag = SingleInstanceGuard.getFocusFlagPath();
                 if (Files.exists(flag)) {
+                    // The flag is a bare timestamp: if its writer already exited,
+                    // acting on it would falsely claim another instance exists.
+                    long ageMs = Long.MAX_VALUE;
+                    try { ageMs = System.currentTimeMillis() - Long.parseLong(Files.readString(flag).trim()); } catch (Exception ignored) {}
                     Files.deleteIfExists(flag);
-                    Platform.runLater(() -> {
-                        showExpanded();
-                        trayManager.showMessage(AppConstants.APP_SHORT_NAME, "Already running - focused existing window.");
-                    });
+                    if (ageMs >= 0 && ageMs < 30_000) {
+                        Platform.runLater(() -> {
+                            showExpanded();
+                            trayManager.showMessage(AppConstants.APP_SHORT_NAME, "Already running - focused existing window.");
+                        });
+                    }
                 }
             } catch (Exception ignored) {}
-        }, 2, 2, TimeUnit.SECONDS);
-
-        try { historyService.trimTo30Days(); } catch (Exception ignored) {}
+        }, 5, 5, TimeUnit.SECONDS); // focus flag is rare; 2s meant 43k file stats/day
 
         expandedStage.setOnCloseRequest(ev -> {
             ev.consume();
+            if (!trayManager.isInstalled()) {
+                // No tray icon: hiding would make the app unreachable.
+                doExit();
+                return;
+            }
             hideToTray();
             if (firstCloseToTray) {
                 firstCloseToTray = false;
@@ -206,10 +263,12 @@ public class Main extends Application {
             }
         });
 
-        // Show logic: if --minimized, start silently in system tray; otherwise show main window
-        if (minimizedArg) {
+        // Show logic: if --minimized AND the tray icon really exists, start silently;
+        // otherwise show the window - a hidden app with no tray cannot be reopened.
+        if (minimizedArg && trayAvailable) {
             System.out.println("Starting minimized to system tray (--minimized)");
         } else {
+            if (minimizedArg) System.err.println("Tray unavailable - showing window despite --minimized");
             Platform.runLater(() -> windowCoordinator.showExpanded());
         }
 
@@ -220,7 +279,8 @@ public class Main extends Application {
         Thread autostartHeal = new Thread(() -> {
             try {
                 String exe = com.batterysaver.util.AppExe.currentExePath();
-                if (!isPortable && exe != null) new StartupService().ensureRegistered(exe, cfg.autoStart);
+                boolean wants = viewModel != null ? viewModel.getConfig().autoStart : cfg.autoStart;
+                if (!isPortable && exe != null) new StartupService().ensureRegistered(exe, wants);
             } catch (Exception e) {
                 System.err.println("Autostart self-heal failed: " + e.getMessage());
             }
@@ -257,10 +317,19 @@ public class Main extends Application {
             }
             if (launched) {
                 System.out.println("Restart as Administrator: elevated instance launched - exiting this one");
-                doExit();
+                // doExit touches the JavaFX Stage: it must run on the FX thread.
+                Platform.runLater(this::doExit);
             } else {
-                // UAC declined or unavailable - keep running as the only instance
-                try { SingleInstanceGuard.acquire(); } catch (Exception ignored) {}
+                // UAC declined or unavailable - keep running as the only instance.
+                boolean reacquired;
+                try { reacquired = SingleInstanceGuard.acquire(); } catch (Exception ignored) { reacquired = false; }
+                if (!reacquired) {
+                    // Another instance took the lock during the prompt: don't run
+                    // as an unlocked duplicate - focus the owner and exit.
+                    SingleInstanceGuard.signalFocus();
+                    Platform.runLater(this::doExit);
+                    return;
+                }
                 Platform.runLater(() -> {
                     if (trayManager != null) {
                         trayManager.showMessage(AppConstants.APP_SHORT_NAME,
@@ -273,30 +342,45 @@ public class Main extends Application {
         t.start();
     }
 
-    private void applySettingsLive() {        SettingsService.Config cfg = viewModel != null ? viewModel.getConfig() : null;
-        if (cfg == null) return;
-        // Hotkey: register() un-registers the old one first
-        try {
-            if (hotkeyService != null) hotkeyService.register(cfg.hotkeyModifiers, cfg.hotkeyVk, this::togglePowerSaver);
-        } catch (Exception e) {
-            System.err.println("Hotkey re-register failed: " + e.getMessage());
-        }
-        // Idle dimming: start/stop/update
-        try {
-            if (cfg.idleDimmingEnabled) {
-                if (idleService == null) {
-                    idleService = new IdleDimmingService(new BrightnessService(), cfg.idleMinutes, cfg.dimPercent, 100);
-                    idleService.start();
-                } else {
-                    idleService.updateSettings(cfg.idleMinutes, cfg.dimPercent);
-                }
-            } else if (idleService != null) {
-                idleService.stop();
-                idleService = null;
+    private void applySettingsLive() {
+        SettingsService.Config cfg = viewModel != null ? viewModel.getConfig() : null;
+        if (cfg == null || shuttingDown) return;
+        long generation = settingsApplyGeneration.incrementAndGet();
+        // Single-thread executor + generation: rapid saves apply in order, only
+        // the latest generation takes effect, and shutdown can cancel pending work.
+        settingsApplyExecutor.submit(() -> {
+            if (shuttingDown || generation != settingsApplyGeneration.get()) return;
+            try {
+                if (hotkeyService != null) hotkeyService.register(cfg.hotkeyModifiers, cfg.hotkeyVk, this::togglePowerSaver);
+            } catch (Exception e) {
+                System.err.println("Hotkey re-register failed: " + e.getMessage());
             }
-        } catch (Exception e) {
-            System.err.println("Idle settings apply failed: " + e.getMessage());
-        }
+            if (shuttingDown || generation != settingsApplyGeneration.get()) return;
+            try {
+                if (cfg.idleDimmingEnabled) {
+                    if (idleService == null) {
+                        IdleDimmingService svc = new IdleDimmingService(new BrightnessService(), cfg.idleMinutes, cfg.dimPercent, 100);
+                        idleService = svc;
+                        instanceIdle = svc;
+                        svc.start();
+                        // Re-check: shutdown may have read idleService before this assignment.
+                        if (shuttingDown) {
+                            svc.stop();
+                            if (idleService == svc) { idleService = null; instanceIdle = null; }
+                        }
+                    } else {
+                        idleService.updateSettings(cfg.idleMinutes, cfg.dimPercent);
+                    }
+                } else if (idleService != null) {
+                    IdleDimmingService svc = idleService;
+                    idleService = null;
+                    instanceIdle = null;
+                    svc.stop();
+                }
+            } catch (Exception e) {
+                System.err.println("Idle settings apply failed: " + e.getMessage());
+            }
+        });
     }
 
     private void showSettingsTab() {
@@ -337,9 +421,14 @@ public class Main extends Application {
     private void doExit() {
         // Save window position if the window is showing (hideAll persists it)
         try { if (windowCoordinator != null) windowCoordinator.hideAll(); } catch (Exception ignored) {}
-        shutdownServices();
-        Platform.exit();
-        System.exit(0);
+        // Restoration spawns powercfg/PowerShell and waits on locks held by
+        // workers: never do that on the FX thread (the window would freeze).
+        Thread t = new Thread(() -> {
+            shutdownServices();
+            System.exit(0);
+        }, "wbs-exit");
+        t.setDaemon(false);
+        t.start();
     }
 
     private long lastHistoryMs = 0;
@@ -398,6 +487,9 @@ public class Main extends Application {
      *  (EcoQoS persists after our exit, so stop() is mandatory, not optional). */
     private void shutdownServices() {
         if (!shutdownOnce.compareAndSet(false, true)) return; // idempotent: doExit + stop + shutdown hook
+        shuttingDown = true;
+        settingsApplyGeneration.incrementAndGet();
+        try { settingsApplyExecutor.shutdownNow(); } catch (Exception ignored) {}
         try { if (viewModel != null) viewModel.stop(); } catch (Exception ignored) {}
         try { if (ecoQosThrottleService != null) ecoQosThrottleService.stop(); } catch (Exception ignored) {}
         try { if (hotkeyService != null) hotkeyService.unregister(); } catch (Exception ignored) {}
@@ -405,6 +497,7 @@ public class Main extends Application {
         // Restore OS state WE changed: Power Saver scheme + brightness + idle dim.
         // Nothing we did to the system outlives us; user's originals are restored.
         try { if (powerSaver != null) powerSaver.disable(); } catch (Exception ignored) {}
+        try { if (powerEvents != null) powerEvents.stop(); } catch (Exception ignored) {}
         try { if (batteryService != null) batteryService.stop(); } catch (Exception ignored) {}
         try { ProcessUsageService.stopSampling(); } catch (Exception ignored) {}
         if (historyPoller != null) historyPoller.shutdownNow();
@@ -417,12 +510,23 @@ public class Main extends Application {
     }
 
     public static void main(String[] args) {
+        // File logging + uncaught-exception handler first: the packaged launcher
+        // has no console, so every diagnostic would otherwise be discarded.
+        try { com.batterysaver.util.AppLog.install(java.util.List.of(args)); } catch (Throwable ignored) {}
         // Preview / screenshot harness: render real UI, change nothing, no fabricated data.
         if (ScreenshotMode.requested(args)) { ScreenshotMode.launch(args); return; }
         // Last-ditch: on JVM shutdown, restore anything we changed on the OS.
+        // Same order as shutdownServices: stop producers first, then restore.
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { if (Main.instanceViewModel != null) Main.instanceViewModel.stop(); } catch (Throwable ignored) {}
+            try { if (Main.instanceIdle != null) Main.instanceIdle.stop(); } catch (Throwable ignored) {}
             try { if (Main.instancePowerSaver != null) Main.instancePowerSaver.disable(); } catch (Throwable ignored) {}
+            // EcoQoS is a per-target-process setting: it outlives us on a hard exit,
+            // so restore it here too (guarded; stop() is idempotent).
+            try { if (Main.instanceEcoQos != null) Main.instanceEcoQos.stop(); } catch (Throwable ignored) {}
         }, "wbs-restore-shutdown"));
+        // Cache portable detection from argv first so the lock/history paths agree.
+        try { PortableMode.isPortable(java.util.List.of(args)); } catch (Throwable ignored) {}
         boolean ok = SingleInstanceGuard.acquire();
         if (!ok) {
             SingleInstanceGuard.signalFocus();

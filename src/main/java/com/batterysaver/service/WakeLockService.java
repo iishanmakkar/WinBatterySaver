@@ -1,5 +1,7 @@
 package com.batterysaver.service;
 
+import com.batterysaver.util.SystemCommands;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
@@ -12,8 +14,9 @@ import java.util.concurrent.TimeUnit;
  * anything (no wake-lock forcing, no `powercfg /requestsoverride`, no registry).
  *
  * Uses documented `powercfg` read-only switches (output text is read; nothing is
- * modified): `/requests`, `/sleepstudy`, `/energy`. `/requests` + `/sleepstudy`
- * may require admin on some systems; degrades gracefully.
+ * modified): `/requests`, `/waketimers`, `/lastwake`, `/requestsoverride`,
+ * `/devicequery wake_armed`. These may require admin on some systems; degrades
+ * gracefully. `/sleepstudy` and `/energy` are user-triggered elsewhere, not here.
  */
 public class WakeLockService {
 
@@ -74,7 +77,11 @@ public class WakeLockService {
                 current = l.replace(":", "").trim();
                 continue;
             }
-            if (current != null && !l.equalsIgnoreCase("None.") && !l.equalsIgnoreCase("None")) {
+            // powercfg output is localized ("None.", "Keine.", "Aucune."), so never
+            // compare against an English sentinel. A real request line is a
+            // [PROCESS]/[DRIVER]/[SERVICE] tag or a device path, which every
+            // localized "none" marker lacks.
+            if (current != null && looksLikeRequest(l)) {
                 String key = current;
                 if (!out.contains(key)) out.add(key);
             }
@@ -82,9 +89,16 @@ public class WakeLockService {
         return out;
     }
 
+    /** True when a section body line is an actual request entry, not a localized "none" marker. */
+    static boolean looksLikeRequest(String line) {
+        String l = line.toLowerCase(java.util.Locale.ROOT);
+        return line.startsWith("[") || line.contains("\\")
+                || l.endsWith(".exe") || l.endsWith(".sys") || l.endsWith(".dll");
+    }
+
     private String runCapture(String... cmd) {
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
+            ProcessBuilder pb = SystemCommands.builder(cmd);
             pb.redirectErrorStream(true);
             Process p = pb.start();
             StringBuilder sb = new StringBuilder();
@@ -97,7 +111,11 @@ public class WakeLockService {
             reader.setDaemon(true);
             reader.start();
             boolean finished = p.waitFor(4, TimeUnit.SECONDS);
-            if (!finished) { p.destroyForcibly(); return null; }
+            if (!finished) {
+                p.destroyForcibly();
+                p.waitFor(2, TimeUnit.SECONDS); // reap - no zombie child
+                return null;
+            }
             reader.join(300);
             return p.exitValue() == 0 ? sb.toString() : null;
         } catch (Exception e) {

@@ -12,6 +12,7 @@ public class NotificationService {
     // remove() must only remove what we added, otherwise heuristics can leave
     // the blank icon in the tray or remove the shared one.
     private volatile boolean addedPrivateIcon = false;
+    private volatile boolean removed = false;
 
     public NotificationService() {
         try {
@@ -61,7 +62,10 @@ public class NotificationService {
     private void showTrayOrFallback(String title, String message, TrayIcon.MessageType type) {
         if (SystemTray.isSupported()) {
             try {
+                // invokeAndWait throws Error (not Exception) when called on the
+                // EDT itself - catch Throwable so that case can never escape.
                 java.awt.EventQueue.invokeAndWait(() -> {
+                    if (removed) return;
                     try {
                         TrayIcon target = resolveIcon();
                         if (target != null) {
@@ -84,47 +88,53 @@ public class NotificationService {
                     }
                 });
                 return;
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 System.err.println("Notification dispatch failed: " + e.getMessage());
             }
         }
         fallbackDialog(title, message);
     }
 
-    /** Fallback to JavaFX Alert on FX thread, Swing dialog on EDT. */
+    /**
+     * Fallback to a JavaFX Alert only when a window is visible (a tray-only app
+     * must never steal focus with a dialog); otherwise console. Swing on EDT as
+     * the last resort.
+     */
     private void fallbackDialog(String title, String message) {
         try {
-            if (Platform.isFxApplicationThread()) {
-                javafx.scene.control.Alert a = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.INFORMATION, message, javafx.scene.control.ButtonType.OK);
+            Runnable showIfVisible = () -> {
+                boolean anyWindow = javafx.stage.Window.getWindows().stream()
+                        .anyMatch(w -> w.isShowing());
+                if (!anyWindow) { System.out.println(title + ": " + message); return; }
+                javafx.scene.control.Alert a = new javafx.scene.control.Alert(
+                        javafx.scene.control.Alert.AlertType.INFORMATION, message, javafx.scene.control.ButtonType.OK);
                 a.setTitle(title);
                 a.setHeaderText(title);
-                a.showAndWait();
-            } else {
-                Platform.runLater(() -> {
-                    javafx.scene.control.Alert a = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.INFORMATION, message, javafx.scene.control.ButtonType.OK);
-                    a.setTitle(title);
-                    a.setHeaderText(title);
-                    a.show();
-                });
-            }
-        } catch (Exception ignored) {
+                a.show();
+            };
+            if (Platform.isFxApplicationThread()) showIfVisible.run();
+            else Platform.runLater(showIfVisible);
+        } catch (Throwable ignored) {
             // Last resort: Swing on EDT
             try {
                 javax.swing.SwingUtilities.invokeLater(() -> JOptionPane.showMessageDialog(null, message, title, JOptionPane.INFORMATION_MESSAGE));
-            } catch (Exception e2) { System.out.println(title + ": " + message); }
+            } catch (Throwable e2) { System.out.println(title + ": " + message); }
         }
     }
 
     public void remove() {
-        // Remove ONLY the private icon if we actually added it - the shared
-        // TrayManager icon is owned and removed by TrayManager.
-        try {
-            if (addedPrivateIcon && tray != null && icon != null
-                    && java.util.Arrays.asList(tray.getTrayIcons()).contains(icon)) {
-                tray.remove(icon);
-            }
-        } catch (Exception ignored) {} finally {
+        // Decide on the EDT: a notification queued just before remove() may add
+        // the private icon after an off-EDT check would have returned.
+        if (removed) return;
+        removed = true;
+        TrayIcon target = icon;
+        SystemTray trayRef = tray;
+        if (target == null || trayRef == null) { addedPrivateIcon = false; return; }
+        java.awt.EventQueue.invokeLater(() -> {
+            try {
+                if (java.util.Arrays.asList(trayRef.getTrayIcons()).contains(target)) trayRef.remove(target);
+            } catch (Exception ignored) {}
             addedPrivateIcon = false;
-        }
+        });
     }
 }

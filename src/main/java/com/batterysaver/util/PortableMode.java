@@ -14,20 +14,18 @@ public class PortableMode {
     private static Path exeDirCached = null;
 
     public static boolean isPortable(List<String> rawArgs) {
-        if (cached != null) return cached;
-        // Check --portable arg
+        // An explicit --portable always wins: caching the arg-less false first
+        // used to make a later --portable launch silently non-portable.
         if (rawArgs != null && rawArgs.stream().anyMatch(a -> a.equalsIgnoreCase("--portable"))) {
             cached = true;
             return true;
         }
-        // Check portable.flag next to exe or next to working dir
+        if (cached != null) return cached;
+        // Check portable.flag next to the EXE only. A CWD flag would let any
+        // folder the installed exe happens to be launched from silently switch
+        // the config location (and split-brain with Preferences).
         Path dir = getExeDir();
         if (Files.exists(dir.resolve("portable.flag"))) {
-            cached = true;
-            return true;
-        }
-        // Also check CWD for dev runs
-        if (Files.exists(Path.of("portable.flag"))) {
             cached = true;
             return true;
         }
@@ -44,9 +42,21 @@ public class PortableMode {
 
     public static Path getExeDir() {
         if (exeDirCached != null) return exeDirCached;
+        Path cwd = Path.of("").toAbsolutePath();
         try {
-            String cmd = ProcessHandle.current().info().command().orElse("");
+            String cmd = ProcessHandle.current().info().command().orElse("").trim();
+            if (cmd.length() > 1 && cmd.startsWith("\"") && cmd.endsWith("\"")) {
+                cmd = cmd.substring(1, cmd.length() - 1).trim();
+            }
             if (!cmd.isBlank()) {
+                String name = cmd.substring(Math.max(cmd.lastIndexOf('\\'), cmd.lastIndexOf('/')) + 1)
+                        .toLowerCase(java.util.Locale.ROOT);
+                // Dev/JAR runs: the exe dir would be the JDK bin folder - use CWD
+                // (where the JAR/dev portable.flag and config belong) instead.
+                if (name.equals("java.exe") || name.equals("javaw.exe") || name.equals("java") || name.equals("javaw")) {
+                    exeDirCached = cwd;
+                    return cwd;
+                }
                 Path p = Path.of(cmd).getParent();
                 if (p != null && Files.exists(p)) {
                     exeDirCached = p;
@@ -54,7 +64,7 @@ public class PortableMode {
                 }
             }
         } catch (Exception ignored) {}
-        exeDirCached = Path.of("").toAbsolutePath();
+        exeDirCached = cwd;
         return exeDirCached;
     }
 

@@ -23,6 +23,10 @@ public final class AppExe {
     public static String currentExePath() {
         try {
             String cmd = ProcessHandle.current().info().command().orElse("").trim();
+            // Some configs quote the command: Path.of would throw on the quotes
+            if (cmd.length() > 1 && cmd.startsWith("\"") && cmd.endsWith("\"")) {
+                cmd = cmd.substring(1, cmd.length() - 1).trim();
+            }
             if (cmd.isBlank()) return null;
             String name = cmd.substring(Math.max(cmd.lastIndexOf('\\'), cmd.lastIndexOf('/')) + 1).toLowerCase();
             // Dev run (jar/IDE): registering java.exe would autostart a bare JVM

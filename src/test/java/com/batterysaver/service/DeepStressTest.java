@@ -1,6 +1,5 @@
 package com.batterysaver.service;
 
-import com.batterysaver.model.Battery;
 import com.batterysaver.util.ExeName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;

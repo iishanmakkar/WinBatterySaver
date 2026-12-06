@@ -3,7 +3,6 @@ package com.batterysaver.service;
 import com.batterysaver.interop.Kernel32Ext;
 import com.batterysaver.interop.LastInputInfo;
 import com.batterysaver.interop.User32Ext;
-import javafx.application.Platform;
 
 import java.util.concurrent.*;
 
@@ -18,6 +17,7 @@ public class IdleDimmingService {
     private volatile long idleThresholdMs;
     private volatile int dimToPercent;
     private int appliedBrightness = -1;
+    private long brightnessToken = -1;
     private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "idle-dim-poller");
         t.setDaemon(true);
@@ -25,11 +25,17 @@ public class IdleDimmingService {
     });
     private volatile boolean active = false;
     private volatile boolean isDimmed = false;
-    private boolean checkedIdlePeriod;
+    private volatile boolean checkedIdlePeriod;
     private volatile int savedBrightness = -1;
-    // Set once WMI brightness proves unsupported - stops the 2-spawn PowerShell
-    // attempt on every idle dim/restore cycle
+    // Set only after WMI brightness proves unsupported repeatedly - a single
+    // PowerShell timeout must not disable dimming for the whole session.
     private volatile boolean brightnessUnsupported = false;
+    private int brightnessFailures = 0;
+    private static final int MAX_BRIGHTNESS_FAILURES = 3;
+    // A poll gap far larger than the 5 s cadence means the machine was asleep:
+    // the tick count includes sleep time, so idle looks huge right after resume.
+    private long lastPollWallMs = 0;
+    private volatile long resumeGraceUntilMs = 0;
 
     public IdleDimmingService(BrightnessService brightnessService,
                               int idleMinutes,
@@ -46,8 +52,8 @@ public class IdleDimmingService {
         this.dimToPercent = dimToPercent;
     }
 
-    public void start() {
-        if (active) return;
+    public synchronized void start() {
+        if (active || scheduler.isShutdown()) return;
         active = true;
         scheduler.scheduleAtFixedRate(() -> {
             try {
@@ -57,20 +63,30 @@ public class IdleDimmingService {
                 boolean ok = User32Ext.INSTANCE.GetLastInputInfo(lii);
                 if (!ok) return;
                 lii.read();
+                long nowWall = System.currentTimeMillis();
+                long wallDelta = lastPollWallMs == 0 ? 0 : nowWall - lastPollWallMs;
+                lastPollWallMs = nowWall;
+                if (wallDelta > 60_000) {
+                    // Sleep/standby (or a long stall): give the user a grace window
+                    // instead of dimming the freshly woken screen.
+                    resumeGraceUntilMs = nowWall + 30_000;
+                    checkedIdlePeriod = false;
+                }
                 long idleMs = idleMillis(lii.dwTime, currentTick());
                 if (idleMs < 0) idleMs = 0;
+                boolean inResumeGrace = nowWall < resumeGraceUntilMs;
 
-                if (idleMs >= idleThresholdMs && !isDimmed && !brightnessUnsupported) {
+                if (idleMs >= idleThresholdMs && !isDimmed && !brightnessUnsupported && !inResumeGrace) {
                     if (!com.batterysaver.util.GamingGuard.isGamingFullscreen()) dimIfNeeded();
                 } else if (idleMs < idleThresholdMs) {
                     checkedIdlePeriod = false;
                     restore();
                 }
-            } catch (Exception e) {
-                // Don't spam stacktrace; log once
+            } catch (Throwable e) {
+                // Throwable: an Error would otherwise cancel the fixed-rate task forever.
                 System.err.println("IdleDimmingService poll error: " + e.getMessage());
             }
-        }, 0, 2, TimeUnit.SECONDS);
+        }, 0, 5, TimeUnit.SECONDS); // threshold is minutes; 2s was 43k wakeups/day
     }
 
     /** Current tick in the 32-bit wrap domain of LASTINPUTINFO.dwTime. */
@@ -101,21 +117,72 @@ public class IdleDimmingService {
             int before = brightnessService.getBrightness();
             int target = dimToPercent;
             if (before < 0 || before > 100 || target < 0 || target >= before) return;
+            // Journal before the write so a crash while dimmed is recoverable.
+            PowerOwnershipJournal.recordBrightness(before, target);
             brightnessService.setBrightness(target);
             savedBrightness = before;
             appliedBrightness = target;
+            brightnessToken = BrightnessOwnership.claim("idle-dim", target, before);
             isDimmed = true;
-        } catch (UnsupportedOperationException e) { brightnessUnsupported = true; }
+            brightnessFailures = 0;
+        } catch (UnsupportedOperationException e) {
+            if (++brightnessFailures >= MAX_BRIGHTNESS_FAILURES) brightnessUnsupported = true;
+        }
     }
 
     private synchronized void restore() {
         if (!isDimmed) return;
+        int current;
         try {
-            if (brightnessService.getBrightness() == appliedBrightness) {
-                brightnessService.setBrightness(savedBrightness);
+            current = brightnessService.getBrightness();
+        } catch (UnsupportedOperationException readFailed) {
+            // Current value unknown: never overwrite a possible manual change.
+            // Release our layer without writing; the user can adjust brightness.
+            BrightnessOwnership.releaseOnly(brightnessToken);
+            brightnessToken = -1;
+            appliedBrightness = -1;
+            savedBrightness = -1;
+            isDimmed = false;
+            return;
+        }
+        try {
+            if (current == appliedBrightness) {
+                long token = brightnessToken;
+                BrightnessOwnership.Release rel = BrightnessOwnership.release(token);
+                brightnessToken = -1;
+                if (rel.write()) {
+                    brightnessService.setBrightness(rel.value());
+                } else if (token < 0) {
+                    brightnessService.setBrightness(savedBrightness);
+                }
+                // else: lower layer released under Power Saver - do not write.
+                PowerOwnershipJournal.clearBrightness();
+            } else {
+                BrightnessOwnership.releaseOnly(brightnessToken);
+                brightnessToken = -1;
             }
             isDimmed = false;
-        } catch (UnsupportedOperationException ignored) {}
+            appliedBrightness = -1;
+            savedBrightness = -1;
+        } catch (UnsupportedOperationException writeFailed) {
+            // Keep the layer and isDimmed so the next activity tick retries the
+            // restore; give up only after repeated failures.
+            if (++brightnessFailures >= MAX_BRIGHTNESS_FAILURES) {
+                BrightnessOwnership.releaseOnly(brightnessToken);
+                brightnessToken = -1;
+                brightnessUnsupported = true;
+                isDimmed = false;
+                appliedBrightness = -1;
+                savedBrightness = -1;
+            }
+        }
+    }
+
+    /** Resume from sleep: forget the pre-sleep baseline so idle time isn't counted across it. */
+    public void onResume() {
+        lastPollWallMs = 0;
+        resumeGraceUntilMs = System.currentTimeMillis() + 30_000;
+        checkedIdlePeriod = false;
     }
 
     public synchronized void stop() {

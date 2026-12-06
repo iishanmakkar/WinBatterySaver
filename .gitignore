@@ -31,3 +31,7 @@ trust_cert.ps1
 # Local tooling / video project (not part of the app)
 launch-video/
 .mimosa/
+
+# Superdesign agent scratch (init docs + design-system.md are kept on purpose)
+.superdesign/tmp/
+.superdesign/website/

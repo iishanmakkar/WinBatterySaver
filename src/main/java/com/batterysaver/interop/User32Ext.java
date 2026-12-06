@@ -40,6 +40,30 @@ public interface User32Ext extends StdCallLibrary {
     /** Is the window minimized (iconic)? */
     boolean IsIconic(com.sun.jna.platform.win32.WinDef.HWND hWnd);
 
+    /** Is the window maximized (zoomed)? A maximized window is never exclusive fullscreen. */
+    boolean IsZoomed(com.sun.jna.platform.win32.WinDef.HWND hWnd);
+
+    /** Window class name (maps to GetClassNameW under the UNICODE mapper). */
+    int GetClassName(com.sun.jna.platform.win32.WinDef.HWND hWnd, char[] lpClassName, int nMaxCount);
+
+    // --- Power setting notifications (documented, no polling) ---
+
+    /** DEVICE_NOTIFY_WINDOW_HANDLE: deliver WM_POWERBROADCAST to the window. */
+    int DEVICE_NOTIFY_WINDOW_HANDLE = 0;
+
+    /** @return registration handle, or null on failure */
+    com.sun.jna.Pointer RegisterPowerSettingNotification(
+            com.sun.jna.platform.win32.WinDef.HWND hRecipient,
+            com.sun.jna.platform.win32.Guid.GUID powerSettingGuid,
+            int flags);
+
+    boolean UnregisterPowerSettingNotification(com.sun.jna.Pointer handle);
+
+    /** Suspend/resume notifications for the same hidden window. @return registration handle, or null */
+    com.sun.jna.Pointer RegisterSuspendResumeNotification(com.sun.jna.platform.win32.WinDef.HWND hRecipient, int flags);
+
+    boolean UnregisterSuspendResumeNotification(com.sun.jna.Pointer handle);
+
     /** WS_EX_TOOLWINDOW extended style bit (tool windows/tooltips). */
     int WS_EX_TOOLWINDOW = 0x00000080;
 }

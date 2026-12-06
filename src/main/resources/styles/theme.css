@@ -1,6 +1,7 @@
 /* theme.css - Windows 11 Fluent Design System for JavaFX */
 .root {
-    -fx-font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+    /* JavaFX does not support comma-separated fallback lists - it would use the default font. */
+    -fx-font-family: "Segoe UI";
     -fx-font-size: 12px;
     -fx-text-fill: -wbs-text;
     -fx-faint-focus-color: -wbs-accent;
@@ -267,6 +268,10 @@
 .combo-box .list-cell {
     -fx-text-fill: -wbs-text;
     -fx-background-color: -wbs-input-bg;
+}
+/* Modena's -fx-text-background-color is #333: unreadable on the dark theme. */
+.check-box, .radio-button {
+    -fx-text-fill: -wbs-text;
 }
 .check-box .box {
     -fx-background-color: -wbs-input-bg;

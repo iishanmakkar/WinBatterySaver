@@ -75,7 +75,9 @@ public class BatteryHistoryChart {
      * collisions are disambiguated with trailing spaces (invisible when rendered).
      */
     public XYChart.Series<String, Number> buildSeries(List<BatteryHistoryService.Entry> entries, int maxPoints) {
-        List<BatteryHistoryService.Entry> sampled = downsample(entries, maxPoints);
+        List<BatteryHistoryService.Entry> sorted = new java.util.ArrayList<>(entries == null ? List.of() : entries);
+        sorted.sort(java.util.Comparator.comparing(BatteryHistoryService.Entry::timestamp));
+        List<BatteryHistoryService.Entry> sampled = downsample(sorted, maxPoints);
         boolean withDate = sampled.size() > 24 || isMultiDay(sampled);
         XYChart.Series<String, Number> series = new XYChart.Series<>();
         series.setName("Battery");
@@ -96,7 +98,9 @@ public class BatteryHistoryChart {
     }
 
     public static List<BatteryHistoryService.Entry> downsample(List<BatteryHistoryService.Entry> entries, int maxPoints) {
+        if (entries == null || entries.isEmpty()) return List.of();
         if (entries.size() <= maxPoints) return entries;
+        if (maxPoints <= 1) return maxPoints == 1 ? List.of(entries.get(entries.size() - 1)) : List.of();
         // Uniform downsample that always includes BOTH endpoints - the most recent
         // sample matters most on a live battery chart
         double step = (double) (entries.size() - 1) / (maxPoints - 1);

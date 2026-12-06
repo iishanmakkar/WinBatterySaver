@@ -15,10 +15,7 @@ public final class AppConstants {
     public static final String GITHUB_REPO = "iishanmakkar/WinBatterySaver";
     // Developer's GitHub profile (About tab) - derived from the repo owner
     public static final String GITHUB_PROFILE = "iishanmakkar";
-    // Compact window size - real-software: 620x260 to prevent bottom clipping (WMC ~600x180, was 260x90 tiny)
-    public static final int COMPACT_WIDTH = 620;
-    public static final int COMPACT_HEIGHT = 260;
-    // Expanded window size - WMC-like: wider, like WMC main 760x540
+    // Expanded window size
     public static final int EXPANDED_WIDTH = 760;
     public static final int EXPANDED_HEIGHT = 560;
 

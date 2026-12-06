@@ -19,11 +19,11 @@ Hardware-specific controls are capability-gated. Pacekiln reports when Windows o
 
 The [releases page](https://github.com/iishanmakkar/WinBatterySaver/releases) lists published builds. Older releases use the WindowsBatterySaver name. Check the version, signature and checksum for the file you download.
 
-Current source builds produce a Pacekiln EXE installer, MSI installer, and portable ZIP. To use the ZIP, extract the whole Pacekiln directory into a writable location and launch Pacekiln.exe. Keep its runtime and app directories alongside the executable.
+Current source builds produce a Pacekiln EXE installer, MSI installer, and portable ZIP. To use the ZIP, extract the whole Pacekiln directory into a writable location and launch Pacekiln.exe. Keep its runtime and app directories alongside the executable. The portable ZIP ships a `portable.flag`, so it stores its config next to the exe and disables autostart. Legacy identifiers (`BatterySaver` data folder, `WindowsBatterySaver` autostart value) are kept for upgrade continuity.
 
 ## Build and test
 
-Use Windows x64 with a JDK 17 toolchain. WiX is required for generating installers. The application image bundles its own runtime.
+Use Windows x64 with a JDK 21 toolchain (or JDK 25; Gradle release target is 21). WiX is required for generating installers. The application image bundles its own runtime.
 
 ```powershell
 .\gradlew.bat clean build jpackageAppImage

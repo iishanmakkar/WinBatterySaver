@@ -1,6 +1,11 @@
-# Final QA Checklist (Phase 10 — Manual Run Before Tagging Release)
+# Release QA checklist
 
-Run on real Windows 10/11 laptop, standard (non-admin) account + admin account where noted.
+> Historical manual checklist: some line-number references and symbol names
+> below are stale after later refactors. Prefer method names and verify against
+> the current source. Update check is **manual only** (Settings -> Check for
+> updates now); there is no startup check or toggle.
+
+Run on a real Windows 10/11 laptop, standard (non-admin) account, plus an admin account where noted.
 
 ## Fresh install (no JDK)
 - [ ] `gradlew.bat jpackageAppImage` creates `build/jpackage-image/Pacekiln` with the bundled Java runtime.

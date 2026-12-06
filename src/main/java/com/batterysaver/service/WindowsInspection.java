@@ -6,6 +6,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Properties;
+import com.batterysaver.util.SystemCommands;
 import com.sun.jna.platform.win32.Advapi32Util;
 import com.sun.jna.platform.win32.WinReg;
 
@@ -73,14 +74,24 @@ public final class WindowsInspection {
         }
         Process process = null;
         try {
-            process = new ProcessBuilder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+            process = SystemCommands.builder("powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
                     "if (Get-Counter -ListSet 'Energy Meter' -ErrorAction SilentlyContinue) { 'available' } else { 'unavailable' }")
                     .redirectErrorStream(true).start();
+            // Drain concurrently: waiting first can deadlock on a full pipe.
+            final Process proc = process;
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            Thread drain = new Thread(() -> {
+                try { proc.getInputStream().transferTo(buf); } catch (Exception ignored) {}
+            }, "energy-meter-io");
+            drain.setDaemon(true);
+            drain.start();
             if (!process.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) {
                 process.destroyForcibly();
+                process.waitFor(2, java.util.concurrent.TimeUnit.SECONDS);
                 return "unavailable (probe timed out)";
             }
-            String output = new String(process.getInputStream().readAllBytes()).trim();
+            drain.join(300);
+            String output = buf.toString().trim();
             if (process.exitValue() == 0 && output.equalsIgnoreCase("available")) return "available";
             return "unavailable";
         } catch (Exception ex) {

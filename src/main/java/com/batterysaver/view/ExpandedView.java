@@ -19,7 +19,6 @@ import javafx.scene.chart.LineChart;
 import javafx.scene.chart.XYChart;
 import javafx.scene.control.*;
 import javafx.util.Duration;
-import javafx.scene.control.cell.PropertyValueFactory;
 import javafx.scene.layout.*;
 import javafx.scene.paint.Color;
 import javafx.scene.shape.Arc;
@@ -50,6 +49,10 @@ public class ExpandedView {
     private ComboBox<String> rangeBox;
     private Label chartInfo;
     private TabPane tabs;
+    // Strong reference: JavaFX bindings observe dependencies weakly, so a local
+    // binding can be GC'd and its listener silently stop working.
+    private javafx.beans.binding.BooleanBinding statusTabActive;
+    private BatteryOptimizerService optimizer;
 
     public ExpandedView(MainViewModel vm,
                         BatteryHistoryService historyService,
@@ -153,9 +156,13 @@ public class ExpandedView {
 
         stage.setScene(scene);
 
+        // Initial chart data: read off the FX thread once the scene exists.
+        Platform.runLater(this::refreshChart);
+
         // Surface VM action errors (e.g. Power Saver toggle blocked by policy) to the user
         vm.actionErrorProperty().addListener((o, old, err) -> {
-            if (err != null && !err.isBlank() && stage.isShowing()) {
+            // isShowing() is also true when minimized: an Alert there steals focus.
+            if (err != null && !err.isBlank() && stage.isShowing() && !stage.isIconified()) {
                 Alert a = new Alert(Alert.AlertType.WARNING, err, ButtonType.OK);
                 a.setHeaderText("Action failed");
                 a.initOwner(stage);
@@ -164,7 +171,11 @@ public class ExpandedView {
         });
 
         // Own-overhead: pause process sampling when hidden in tray OR minimized.
-        Runnable updateWindowActivity = () -> vm.setWindowVisible(stage.isShowing() && !stage.isIconified());
+        // Preview mode must stay inert - it never starts the real CPU sampler.
+        Runnable updateWindowActivity = () -> {
+            if (vm.isPreview()) return;
+            vm.setWindowVisible(stage.isShowing() && !stage.isIconified());
+        };
         stage.showingProperty().addListener((o, was, is) -> updateWindowActivity.run());
         stage.iconifiedProperty().addListener((o, was, is) -> updateWindowActivity.run());
         updateWindowActivity.run();
@@ -191,6 +202,7 @@ public class ExpandedView {
     }
 
     public boolean isTabSelected(String name) {
+        if (tabs == null || name == null) return false; // can be called before createStage()
         Tab selected = tabs.getSelectionModel().getSelectedItem();
         return selected != null && name.equals(selected.getText());
     }
@@ -256,6 +268,7 @@ public class ExpandedView {
         Button saverBtn = new Button("Power Saver");
         saverBtn.setMinWidth(130);
         saverBtn.getStyleClass().add("primary-btn");
+        saverBtn.setDisable(vm.isPreview()); // preview must stay inert
         saverBtn.setAccessibleHelp("Toggle the Windows Power Saver plan. WBS restores the previous plan when disabled.");
         // Update visually based on state
         Runnable updateSaverBtn = () -> {
@@ -312,6 +325,7 @@ public class ExpandedView {
         ecoRow.setAlignment(Pos.CENTER_LEFT);
         Button ecoToggle = new Button();
         ecoToggle.getStyleClass().add("primary-btn");
+        ecoToggle.setDisable(vm.isPreview()); // preview must stay inert
         // Button shows the ACTUAL engine state (not the intent), so it can never
         // claim ON while the service is stopped
         Runnable updateEcoBtn = () -> {
@@ -342,12 +356,14 @@ public class ExpandedView {
                     // Desktop / no battery: the battery-based auto-rules never fire
                     return "No battery detected - toggle ON to throttle background apps anyway";
                 }
-                // Master switch on, engine paused by the auto-rules - say so
-                // instead of showing a bogus "0 throttled"
-                return "Auto-paused (plugged in) - resumes on battery or with Power Saver";
+                // Only claim an AC pause when AC is actually connected
+                if (vm.acKnownProperty().get() && vm.acOnlineProperty().get()) {
+                    return "Auto-paused (plugged in) - resumes on battery or with Power Saver";
+                }
+                return "Engine paused - waiting for the next scan or a manual toggle";
             }
             return "EcoQoS off";
-        }, vm.ecoQosRunningProperty(), vm.ecoQosEnabledProperty(), vm.batteryPercentProperty(), vm.throttledCountProperty()));
+        }, vm.ecoQosRunningProperty(), vm.ecoQosEnabledProperty(), vm.batteryPercentProperty(), vm.acOnlineProperty(), vm.acKnownProperty(), vm.throttledCountProperty()));
 
         ecoRow.getChildren().addAll(ecoToggle, ecoCountLabel);
         ecoCard.getChildren().addAll(ecoTitle, ecoDesc, ecoRow);
@@ -361,7 +377,7 @@ public class ExpandedView {
         Label optDesc = new Label("Requests Windows Power Saver and 40% brightness on supported displays. Fullscreen games are protected. Windows or your OEM may deny changes; savings vary by device and workload.");
         optDesc.setWrapText(true);
         optDesc.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
-        BatteryOptimizerService optimizer = new BatteryOptimizerService(vm.getPowerSaverService());
+        optimizer = new BatteryOptimizerService(vm.getPowerSaverService(), vm.getConfig().dimPercent);
         Label optResult = new Label("");
         optResult.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-accent-good;");
         optResult.setWrapText(true);
@@ -375,6 +391,7 @@ public class ExpandedView {
         drainerTl.setCycleCount(Timeline.INDEFINITE);
         Button optBtn = new Button("Apply battery settings");
         optBtn.getStyleClass().add("primary-btn");
+        optBtn.setDisable(vm.isPreview()); // preview must stay inert
         optBtn.setMaxWidth(Double.MAX_VALUE);
         optBtn.setStyle("-fx-font-size: 13px; -fx-font-weight: bold; -fx-padding: 8;");
         optBtn.setOnAction(e -> {
@@ -409,15 +426,15 @@ public class ExpandedView {
         chartHeader.getChildren().addAll(chartTitle, sp, new Label("Range:"), rangeBox);
 
         BatteryHistoryChart chartBuilder = new BatteryHistoryChart();
-        List<BatteryHistoryService.Entry> initial = vm.getHistoryEntriesForRange("2h");
-        chart = chartBuilder.build(initial, 60);
+        // Build empty now; the history file read happens off the FX thread in
+        // refreshChart() (a 30-day CSV parse must never block first paint).
+        chart = chartBuilder.build(List.of(), 60);
         chart.setPrefHeight(200);
         VBox.setVgrow(chart, Priority.ALWAYS);
 
-        chartInfo = new Label();
+        chartInfo = new Label("Loading history...");
         chartInfo.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         chartInfo.setWrapText(true);
-        updateChartInfo(initial, "2h");
 
         rangeBox.setOnAction(e -> refreshChart());
 
@@ -431,8 +448,8 @@ public class ExpandedView {
             }
         }));
         autoRefresh.setCycleCount(Timeline.INDEFINITE);
-        var statusVisible = stage.showingProperty().and(stage.iconifiedProperty().not()).and(tab.selectedProperty());
-        statusVisible.addListener((o, old, visible) -> {
+        statusTabActive = stage.showingProperty().and(stage.iconifiedProperty().not()).and(tab.selectedProperty());
+        statusTabActive.addListener((o, old, visible) -> {
             if (visible) {
                 drainerTl.play();
                 autoRefresh.play();
@@ -474,13 +491,26 @@ public class ExpandedView {
         arc.getStyleClass().setAll(cls);
     }
 
+    private final java.util.concurrent.atomic.AtomicLong chartGeneration =
+            new java.util.concurrent.atomic.AtomicLong();
+    private String lastChartKey;
+
     private void refreshChart() {
         if (chart == null || rangeBox == null) return;
         String r = rangeBox.getValue() != null ? rangeBox.getValue() : "2h";
+        // Generation guard: concurrent refreshes (range change, Refresh click, 60s
+        // tick) could finish out of order and paint a stale range's data.
+        long gen = chartGeneration.incrementAndGet();
         // Off FX thread: history file I/O is blocking, do in background
-        new Thread(() -> {
+        Thread t = new Thread(() -> {
             List<BatteryHistoryService.Entry> entries = vm.getHistoryEntriesForRange(r);
             Platform.runLater(() -> {
+                if (gen != chartGeneration.get()) return; // a newer refresh won
+                String key = r + "|" + entries.size() + "|"
+                        + (entries.isEmpty() ? "-" : entries.get(0).timestamp())
+                        + "|" + (entries.isEmpty() ? "-" : entries.get(entries.size() - 1).timestamp());
+                if (key.equals(lastChartKey)) return; // unchanged since last paint
+                lastChartKey = key;
                 updateChartInfo(entries, r);
                 // Build the series directly (no throwaway LineChart)
                 XYChart.Series<String, Number> fresh = new BatteryHistoryChart().buildSeries(entries, 60);
@@ -491,7 +521,9 @@ public class ExpandedView {
                     chart.setTitle(null);
                 }
             });
-        }, "chart-refresh").start();
+        }, "chart-refresh");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void updateChartInfo(List<BatteryHistoryService.Entry> entries, String range) {
@@ -500,10 +532,12 @@ public class ExpandedView {
             chartInfo.setText("No data for " + range + " - history will appear after a few minutes. CSV: " + historyService.getHistoryFile());
             return;
         }
-        java.time.Duration span = java.time.Duration.between(entries.get(0).timestamp(), entries.get(entries.size()-1).timestamp());
+        java.time.Instant first = entries.stream().map(BatteryHistoryService.Entry::timestamp).min(java.time.Instant::compareTo).orElse(entries.get(0).timestamp());
+        java.time.Instant last = entries.stream().map(BatteryHistoryService.Entry::timestamp).max(java.time.Instant::compareTo).orElse(entries.get(entries.size() - 1).timestamp());
+        java.time.Duration span = java.time.Duration.between(first, last);
         long mins = span.toMinutes();
         String spanStr = mins < 60 ? mins + " min" : (mins/60) + "h " + (mins%60) + "m";
-        chartInfo.setText(entries.size() + " points, span " + spanStr + " for range " + range + " - " + (entries.size() < 60 ? "all points shown" : "downsampled to 60") + ". File: " + historyService.getHistoryFile().getFileName());
+        chartInfo.setText(entries.size() + " points, span " + spanStr + " for range " + range + " - " + (entries.size() <= 60 ? "all points shown" : "downsampled to 60") + ". File: " + historyService.getHistoryFile().getFileName());
     }
 
     private Tab createHealthTab() {
@@ -544,7 +578,7 @@ public class ExpandedView {
 
         Button refresh = new Button("Refresh health");
         refresh.getStyleClass().add("secondary-btn");
-        refresh.setOnAction(e -> vm.refreshHealth());
+        refresh.setOnAction(e -> vm.refreshHealth(true));
         refresh.disableProperty().bind(vm.healthLoadingProperty());
 
         HBox btnRow = new HBox(10, refresh, pi);
@@ -592,7 +626,7 @@ public class ExpandedView {
             hRight.setText(cycles != null && cycles.contains("Cycles") ? cycles.substring(cycles.indexOf("Cycles")) : "Cycles --");
             double total = liveHealthCard.getWidth() > 0 ? liveHealthCard.getWidth() - 24 : 100;
             hFill.setPrefWidth(Math.max(0, Math.min(total, total * v / 100.0)));
-            String col = v < 60 ? "-wbs-accent-crit" : v < 80 ? "-wbs-accent-warn" : "-wbs-accent-good";
+            String col = v > 115 ? "-wbs-accent-warn" : v < 60 ? "-wbs-accent-crit" : v < 80 ? "-wbs-accent-warn" : "-wbs-accent-good";
             hFill.setStyle("-fx-background-color: " + col + "; -fx-background-radius: 6;");
         };
         vm.healthPercentProperty().addListener((o, old, hp) -> updateHBar.run());
@@ -710,8 +744,16 @@ public class ExpandedView {
             chooser.setInitialFileName("Pacekiln-inspection.txt");
             var target = chooser.showSaveDialog(stage);
             if (target != null) {
-                try { java.nio.file.Files.writeString(target.toPath(), report.getText()); }
-                catch (java.io.IOException ex) { new Alert(Alert.AlertType.ERROR, ex.getMessage()).show(); }
+                // File I/O off the FX thread - the report can be large
+                String text = report.getText();
+                Thread w = new Thread(() -> {
+                    try { java.nio.file.Files.writeString(target.toPath(), text); }
+                    catch (java.io.IOException ex) {
+                        javafx.application.Platform.runLater(() -> new Alert(Alert.AlertType.ERROR, ex.getMessage()).show());
+                    }
+                }, "inspection-export");
+                w.setDaemon(true);
+                w.start();
             }
         });
         Label inspectionTitle = new Label("Device inspection");
@@ -772,6 +814,17 @@ public class ExpandedView {
 
         table.getColumns().addAll(nameCol, cpuCol);
 
+        // Re-apply the user's sort when the poller replaces the rows (every 10s);
+        // the guard prevents table.sort() from re-triggering itself.
+        boolean[] sorting = {false};
+        vm.getProcessRows().addListener((javafx.collections.ListChangeListener<MainViewModel.ProcessRow>) c -> {
+            if (sorting[0]) return;
+            Platform.runLater(() -> {
+                sorting[0] = true;
+                try { table.sort(); } finally { sorting[0] = false; }
+            });
+        });
+
         Button refresh = new Button("Refresh now");
         refresh.getStyleClass().add("secondary-btn");
         refresh.setOnAction(e -> {
@@ -794,6 +847,9 @@ public class ExpandedView {
         sp.setFitToHeight(true);
         sp.setStyle("-fx-background: transparent;");
         tab.setContent(sp);
+        // Poller only recomputes rows while this tab is actually viewed.
+        tab.selectedProperty().addListener((o, was, is) -> vm.setProcessesTabVisible(Boolean.TRUE.equals(is)));
+        vm.setProcessesTabVisible(tab.isSelected());
         return tab;
     }
 
@@ -835,7 +891,26 @@ public class ExpandedView {
         chargeSlider.disableProperty().bind(chargeEnabled.selectedProperty().not());
         Label chargeHint = new Label("Default 80% - helps preserve long-term health. No OEM API, just a reminder.");
         chargeHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); chargeHint.setWrapText(true);
-        chargeCard.getChildren().addAll(chargeTitle, chargeRow, chargeEnabled, chargeHint);
+        // Detection-only OEM hint (read-only probe, never a hardware write).
+        Label oemHint = new Label("");
+        oemHint.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;"); oemHint.setWrapText(true);
+        if (vm.isPreview()) {
+            oemHint.setText("OEM charge control: detection disabled in preview mode.");
+        } else {
+            Thread oemProbe = new Thread(() -> {
+                String text;
+                try {
+                    text = OemChargeControlService.detect(false).summary();
+                } catch (Throwable t) {
+                    text = "OEM charge-control detection unavailable.";
+                }
+                final String out = text;
+                Platform.runLater(() -> oemHint.setText(out));
+            }, "oem-charge-probe");
+            oemProbe.setDaemon(true);
+            oemProbe.start();
+        }
+        chargeCard.getChildren().addAll(chargeTitle, chargeRow, chargeEnabled, chargeHint, oemHint);
         // The tray charge-limit menu can change the config while the app runs -
         // refresh the controls whenever the Settings tab becomes visible
         tab.selectedProperty().addListener((o, was, is) -> {
@@ -886,7 +961,7 @@ public class ExpandedView {
                 if (ke.isMetaDown()) m |= 0x0008;
                 if (m == 0) instr.setText("Include at least Ctrl, Alt, Shift, or Windows.");
                 else {
-                    draftMods[0] = m; draftVk[0] = ke.getCode().getCode();
+                    draftMods[0] = m; draftVk[0] = toWindowsVk(ke.getCode());
                     cap.setText(SettingsService.hotkeyToString(m, draftVk[0]));
                     instr.setText("Will save: " + cap.getText());
                 }
@@ -923,19 +998,24 @@ public class ExpandedView {
         startupNote.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
         if(isPortable){
             startupBox.setDisable(true); startupBox.setSelected(false);
-            startupNote.setText("Disabled in portable mode (config next to exe)");
-        } else {
-            // Show the REAL registration state, not a generic promise
-            if (!com.batterysaver.util.AppExe.isPackagedExe()) {
+        }
+        // Show the REAL registration state, not a generic promise; refreshed after Save.
+        Runnable refreshStartupNote = () -> {
+            if(isPortable){
+                startupNote.setText("Disabled in portable mode (config next to exe)");
+            } else if (!com.batterysaver.util.AppExe.isPackagedExe()) {
                 startupNote.setText("Starts minimized to system tray on Windows boot. (Dev run - test with the installed exe.)");
             } else if (ss.isRegisteredStale()) {
                 startupNote.setText("Registered path is STALE (exe moved or updated) - Save will repair it.");
+            } else if (ss.isEnabled() && ss.isDisabledByTaskManager()) {
+                startupNote.setText("Registered but DISABLED in Task Manager - Save (with the box checked) will re-enable it.");
             } else if (ss.isEnabled()) {
                 startupNote.setText("Registered - starts minimized to system tray on Windows boot.");
             } else {
                 startupNote.setText("Not registered - Save (with the box checked) registers it.");
             }
-        }
+        };
+        refreshStartupNote.run();
         startupNote.setWrapText(true);
         startupRow.getChildren().addAll(startupBox, startupNote);
         HBox.setHgrow(startupNote, Priority.ALWAYS);
@@ -946,8 +1026,8 @@ public class ExpandedView {
         idleBox.setSelected(cfg.idleDimmingEnabled);
         idleBox.setMinWidth(110);
         Label idleLbl = new Label("after");
-        Spinner<Integer> idleSp = new Spinner<>(1, 30, cfg.idleMinutes);
-        idleSp.setPrefWidth(75); idleSp.setEditable(true);
+        Spinner<Integer> idleSp = new Spinner<>(1, 60, cfg.idleMinutes);
+        idleSp.setPrefWidth(75); idleSp.setEditable(true); restrictToDigits(idleSp);
         idleSp.disableProperty().bind(idleBox.selectedProperty().not());
         Label idleMinLbl = new Label("minutes");
         idleRow.getChildren().addAll(idleBox, idleLbl, idleSp, idleMinLbl);
@@ -960,7 +1040,7 @@ public class ExpandedView {
         Label asLbl = new Label("Auto Power Saver at");
         asLbl.setMinWidth(130);
         Spinner<Integer> autoSaverSp = new Spinner<>(0, 60, cfg.autoSaverAtPercent);
-        autoSaverSp.setPrefWidth(75); autoSaverSp.setEditable(true);
+        autoSaverSp.setPrefWidth(75); autoSaverSp.setEditable(true); restrictToDigits(autoSaverSp);
         Label asPctLbl = new Label("% battery (0 = off)");
         asPctLbl.setStyle("-fx-font-size: 11px; -fx-text-fill: -wbs-text-muted;");
         autoSaverRow.getChildren().addAll(asLbl, autoSaverSp, asPctLbl);
@@ -997,14 +1077,19 @@ public class ExpandedView {
         sysCard.getChildren().addAll(sysTitle, startupRow, idleRow, autoSaverRow, asHint, elevRow);
         outer.getChildren().add(sysCard);
 
-        // --- EnergyStar EcoQoS Card ---
+        // --- Efficiency Mode (EcoQoS) Card ---
         VBox ecoSettingsCard = new VBox(10);
         ecoSettingsCard.getStyleClass().add("card");
         ecoSettingsCard.setPadding(new Insets(12));
-        Label ecoStTitle = new Label("EnergyStar EcoQoS Throttling");
+        Label ecoStTitle = new Label("Efficiency Mode (EcoQoS) throttling");
         ecoStTitle.getStyleClass().add("card-title");
         CheckBox ecoStBox = new CheckBox("Enable real-time background EcoQoS throttling (Efficiency Mode)");
-        ecoStBox.setSelected(cfg.ecoQosEnabled);
+        // Draft only: unsaved toggles must not affect the live poller. Refreshed
+        // from live state whenever the Settings tab is shown; committed on Save.
+        ecoStBox.setSelected(vm.isEcoQosEnabled());
+        tab.selectedProperty().addListener((o, was, is) -> {
+            if (Boolean.TRUE.equals(is)) ecoStBox.setSelected(vm.isEcoQosEnabled());
+        });
 
         HBox ecoWlRow = new HBox(10);
         ecoWlRow.setAlignment(Pos.CENTER_LEFT);
@@ -1052,7 +1137,8 @@ public class ExpandedView {
         releasesLink.setVisible(false);
         releasesLink.setOnAction(e -> {
             String slug = repoField.getText().trim();
-            if (!slug.isBlank()) {
+            // Re-validate at click time: the field may have been edited after the check.
+            if (slug.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")) {
                 try { Desktop.getDesktop().browse(URI.create("https://github.com/" + slug + "/releases/latest")); } catch (Exception ignored) {}
             }
         });
@@ -1068,6 +1154,8 @@ public class ExpandedView {
             }
             if (!slug.matches("[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")) {
                 checkStatus.setText("Invalid slug - expected user/repo format.");
+                releasesLink.setManaged(false);
+                releasesLink.setVisible(false);
                 return;
             }
             checkNowBtn.setDisable(true);
@@ -1126,6 +1214,7 @@ public class ExpandedView {
         saveRow.setAlignment(Pos.CENTER_LEFT);
         saveRow.setPadding(new Insets(4,0,0,0));
         Button save = new Button("Save settings");
+        save.setDisable(vm.isPreview()); // preview must never persist config/autostart
         save.getStyleClass().add("primary-btn");
         save.setStyle("-fx-font-weight: bold;");
         save.setMinWidth(120);
@@ -1133,20 +1222,21 @@ public class ExpandedView {
         saveRow.getChildren().addAll(save, status);
 
         save.setOnAction(ev->{
+            if (vm.isPreview()) return; // defense in depth (button is disabled too)
             // Edit a COPY, then swap it in atomically - the live config must never
             // be mutated in place (background pollers read it)
-            SettingsService.Config saved = vm.getConfig().copy();
+            boolean ecoWasEnabled = vm.isEcoQosEnabled();
+            SettingsService.Config saved = vm.copyConfigForUpdate();
             saved.chargeLimitPercent=(int)chargeSlider.getValue();
             saved.chargeLimitEnabled=chargeEnabled.isSelected();
             saved.hotkeyModifiers=mods[0]; saved.hotkeyVk=vk[0];
-            saved.idleDimmingEnabled=idleBox.isSelected(); saved.idleMinutes=spinnerValue(idleSp, cfg.idleMinutes, 1, 30);
+            saved.idleDimmingEnabled=idleBox.isSelected(); saved.idleMinutes=spinnerValue(idleSp, cfg.idleMinutes, 1, 60);
             saved.autoSaverAtPercent=spinnerValue(autoSaverSp, cfg.autoSaverAtPercent, 0, 60);
             saved.updateRepoSlug=repoField.getText().trim();
             saved.theme = themeBox.getValue();
             saved.ecoQosEnabled = ecoStBox.isSelected();
             saved.ecoQosWhitelistStr = ecoWlField.getText().trim();
-            vm.updateEcoQosWhitelist(saved.ecoQosWhitelistStr);
-            vm.toggleEcoQos(saved.ecoQosEnabled);
+            boolean autoStartOk = true;
             if(!isPortable){
                 try{
                     if(startupBox.isSelected()){
@@ -1155,20 +1245,41 @@ public class ExpandedView {
                         // made the checkbox silently do nothing
                         String exe=com.batterysaver.util.AppExe.currentExePath();
                         if(exe==null){
+                            autoStartOk = false;
                             new Alert(Alert.AlertType.WARNING,
                                 "Auto-start needs the installed Pacekiln.exe - this is a dev/JAR run.",
                                 ButtonType.OK).showAndWait();
                         } else ss.enable(exe);
                     } else ss.disable();
-                }catch(Exception ex){ new Alert(Alert.AlertType.WARNING, ex.getMessage()).showAndWait(); }
+                }catch(Exception ex){ autoStartOk = false; new Alert(Alert.AlertType.WARNING, ex.getMessage()).showAndWait(); }
             }
-            saved.autoStart=startupBox.isSelected();
-            SettingsService.save(saved);
-            vm.updateConfig(saved);
+            // Never persist "autostart ON" when registration failed - the next
+            // launch would believe it is enabled while nothing is registered.
+            saved.autoStart=startupBox.isSelected() && autoStartOk;
+            if (startupBox.isSelected() && !autoStartOk) {
+                // Dev/JAR run: keep the previous intent instead of silently
+                // persisting false, which would tear down a packaged install's autostart.
+                saved.autoStart = vm.getConfig().autoStart;
+            }
+            // Persist first; only swap live config / apply side effects on success.
+            if (!vm.commitConfig(saved)) {
+                status.setStyle("-fx-text-fill: -wbs-accent-crit;");
+                status.setText("Save FAILED - could not write " + PortableMode.getConfigPath() + ". Previous settings kept.");
+                return;
+            }
+            status.setStyle("-fx-text-fill: -wbs-accent-good;");
+            if (optimizer != null) optimizer.setDimPercent(saved.dimPercent);
+            vm.updateEcoQosWhitelist(saved.ecoQosWhitelistStr);
+            // Only act when the switch actually changed: toggling on every save
+            // started EcoQoS on AC when an unrelated setting was saved.
+            if (saved.ecoQosEnabled != ecoWasEnabled) {
+                vm.toggleEcoQos(saved.ecoQosEnabled);
+            }
+            refreshStartupNote.run();
             if (onSettingsSaved != null) {
                 try { onSettingsSaved.run(); } catch (Exception ex) { System.err.println("Live apply failed: " + ex.getMessage()); }
             }
-            status.setText("Saved to "+PortableMode.getConfigPath()+" (applied live; hotkey re-registered)");
+            status.setText("Saved to "+PortableMode.getConfigPath()+" (live settings applied in the background)");
         });
 
         outer.getChildren().add(saveRow);
@@ -1219,7 +1330,7 @@ public class ExpandedView {
         HBox linkRow = new HBox(14, gh, dev);
         linkRow.setAlignment(Pos.CENTER_LEFT);
 
-        Label lic = new Label("License: MIT - Free for personal and corporate use (0 cost).\nCredits: Built with JDK 17+ & JavaFX 21 & JNA 5.14");
+        Label lic = new Label("License: MIT - Free for personal and corporate use (0 cost).\nCredits: Built with JDK 21+ & JavaFX 21 & JNA 5.14");
         lic.setWrapText(true);
         lic.setStyle("-fx-font-size: 10px; -fx-text-fill: -wbs-text-muted;");
 
@@ -1256,12 +1367,59 @@ public class ExpandedView {
         if (!r.wakeSections().isEmpty()) sb.append("\nWake requests in: ").append(String.join(", ", r.wakeSections()));
         if (r.health() != null) {
             sb.append("\nBattery health: ").append(r.health().healthPercent() < 0
-                    ? "unavailable" : String.format(java.util.Locale.ROOT, "%.0f%%", r.health().healthPercent()));
+                    ? "unavailable" : BatteryHealthService.healthLabel(r.health().healthPercent()));
             sb.append(" | cycles ").append(r.health().cycleCount() < 0 ? "not reported" : r.health().cycleCount());
+            if (r.health().source() != null && !r.health().source().isBlank()) {
+                sb.append(" | source ").append(r.health().source());
+            }
+            if (r.health().estimateUnstable()) sb.append(" | suspect estimate");
+            if (r.health().chargeCapHint()) sb.append(" | possible OEM charge limit");
         }
         sb.append("\nModern Standby: ").append(r.modernStandby() ? "S0" : "S3/unknown");
         for (String n : r.notes()) sb.append("\n· ").append(n);
         return sb.toString();
+    }
+
+    /**
+     * JavaFX KeyCode values are NOT Windows virtual-key codes for punctuation
+     * (COMMA=44 would register VK_SNAPSHOT). Letters, digits and F-keys match.
+     */
+    private static int toWindowsVk(javafx.scene.input.KeyCode code) {
+        switch (code) {
+            case ENTER: return 0x0D;
+            case SPACE: return 0x20;
+            case TAB: return 0x09;
+            case ESCAPE: return 0x1B;
+            case BACK_SPACE: return 0x08;
+            case LEFT: return 0x25;
+            case UP: return 0x26;
+            case RIGHT: return 0x27;
+            case DOWN: return 0x28;
+            case HOME: return 0x24;
+            case END: return 0x23;
+            case PAGE_UP: return 0x21;
+            case PAGE_DOWN: return 0x22;
+            case INSERT: return 0x2D;
+            case DELETE: return 0x2E;
+            case SEMICOLON: return 0xBA;
+            case EQUALS: return 0xBB;
+            case COMMA: return 0xBC;
+            case MINUS: return 0xBD;
+            case PERIOD: return 0xBE;
+            case SLASH: return 0xBF;
+            case BACK_QUOTE: return 0xC0;
+            case OPEN_BRACKET: return 0xDB;
+            case BACK_SLASH: return 0xDC;
+            case CLOSE_BRACKET: return 0xDD;
+            case QUOTE: return 0xDE;
+            default: return code.getCode();
+        }
+    }
+
+    /** Prevents malformed spinner text: Spinner commits on focus loss and throws on non-numeric input. */
+    private static void restrictToDigits(Spinner<Integer> sp) {
+        sp.getEditor().setTextFormatter(new javafx.scene.control.TextFormatter<>(change ->
+                change.getControlNewText().matches("\\d{0,3}") ? change : null));
     }
 
     /**

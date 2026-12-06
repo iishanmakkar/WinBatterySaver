@@ -100,12 +100,19 @@ public final class SafetyPolicy {
             long foregroundPid,
             String foregroundExeName,
             boolean gamingFullscreen,   // fullscreen D3D / presentation / busy
-            Set<String> userExclusions  // lowercased exe names the user added
+            Set<String> userExclusions, // lowercased exe names the user added
+            int selfSessionId           // -1 unknown; otherwise only this session may throttle
     ) {
         public Context {
             if (userExclusions == null) userExclusions = Set.of();
             if (selfExeName == null) selfExeName = "";
             if (foregroundExeName == null) foregroundExeName = "";
+        }
+
+        /** Legacy constructor without session identity (selfSessionId unknown). */
+        public Context(long selfPid, String selfExeName, long foregroundPid, String foregroundExeName,
+                       boolean gamingFullscreen, Set<String> userExclusions) {
+            this(selfPid, selfExeName, foregroundPid, foregroundExeName, gamingFullscreen, userExclusions, -1);
         }
     }
 
@@ -139,6 +146,7 @@ public final class SafetyPolicy {
         // or another session. Unknown session -> don't throttle (fail-safe).
         if (!p.sessionKnown()) return false;
         if (p.sessionId() == 0) return false;
+        if (ctx.selfSessionId() >= 0 && p.sessionId() != ctx.selfSessionId()) return false;
 
         // Foreground process + exe-name siblings + whole tree -> never throttle.
         if (pid == ctx.foregroundPid()) return false;

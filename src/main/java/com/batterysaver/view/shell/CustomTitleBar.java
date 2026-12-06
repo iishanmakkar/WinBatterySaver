@@ -102,8 +102,19 @@ public class CustomTitleBar extends HBox {
             drag[1] = e.getSceneY();
         });
         dragHandle.setOnMouseDragged(e -> {
-            stage.setX(e.getScreenX() - drag[0]);
-            stage.setY(e.getScreenY() - drag[1]);
+            // Dragging a maximized window would corrupt its restore bounds
+            if (stage.isMaximized()) return;
+            double x = e.getScreenX() - drag[0];
+            double y = e.getScreenY() - drag[1];
+            // Keep the title bar on a real screen (never drag the window away)
+            javafx.geometry.Rectangle2D b = javafx.stage.Screen.getPrimary().getVisualBounds();
+            for (javafx.stage.Screen s : javafx.stage.Screen.getScreens()) {
+                if (s.getVisualBounds().contains(e.getScreenX(), e.getScreenY())) { b = s.getVisualBounds(); break; }
+            }
+            x = Math.max(b.getMinX() - stage.getWidth() + 100, Math.min(x, b.getMaxX() - 100));
+            y = Math.max(b.getMinY(), Math.min(y, b.getMaxY() - 40));
+            stage.setX(x);
+            stage.setY(y);
         });
     }
 

@@ -31,6 +31,9 @@ public class WindowCoordinator {
         } else {
             clampToVisibleScreen(expandedStage);
         }
+        // show()/toFront() do not un-minimize on Windows - the tray action would
+        // look dead if the window was iconified.
+        if (expandedStage.isIconified()) expandedStage.setIconified(false);
         expandedStage.show();
         expandedStage.toFront();
         expandedStage.requestFocus();
@@ -74,9 +77,14 @@ public class WindowCoordinator {
             double w = stage.getWidth();
             double h = stage.getHeight();
             boolean visible = false;
-            for (Screen s : Screen.getScreensForRectangle(x, y, Math.min(w, 100), Math.min(h, 40))) {
+            for (Screen s : Screen.getScreensForRectangle(x, y, w, h)) {
                 Rectangle2D b = s.getVisualBounds();
-                if (x + 100 > b.getMinX() && x < b.getMaxX() && y + 40 > b.getMinY() && y < b.getMaxY()) {
+                // Require the titlebar strip itself (top ~36px) to be reachable,
+                // not just any sliver of the window body.
+                double titleH = Math.min(h, 36);
+                double ix = Math.min(x + w, b.getMaxX()) - Math.max(x, b.getMinX());
+                double iy = Math.min(y + titleH, b.getMaxY()) - Math.max(y, b.getMinY());
+                if (ix >= 100 && iy >= 20) {
                     visible = true;
                     break;
                 }

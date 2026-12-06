@@ -179,6 +179,18 @@ public class ServiceUnitTest {
         assertFalse(UpdateCheckService.isNewer("1.0.0", null));
     }
 
+    @Test
+    void updateReleaseUrlMustMatchGithubSlug() {
+        assertEquals("https://github.com/o/r/releases/tag/v1",
+                UpdateCheckService.validatedHtmlUrl("https://github.com/o/r/releases/tag/v1", "o/r"));
+        assertEquals("https://github.com/o/r/releases/latest",
+                UpdateCheckService.validatedHtmlUrl("https://evil.example/o/r/releases/tag/v1", "o/r"));
+        assertEquals("https://github.com/o/r/releases/latest",
+                UpdateCheckService.validatedHtmlUrl("https://github.com/other/repo/releases/tag/v1", "o/r"));
+        assertEquals("https://github.com/o/r/releases/latest",
+                UpdateCheckService.validatedHtmlUrl(null, "o/r"));
+    }
+
     // â”€â”€ ChargeLimitReminder clamping â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     @Test
@@ -244,6 +256,318 @@ public class ServiceUnitTest {
         assertEquals(56000, h.fullChargeCapacityMwh());
         assertEquals(93.3, h.healthPercent(), 0.1);
         assertTrue(h.cycleCount() == 123 || h.cycleCount() == 45, "first battery's cycle count");
+    }
+
+    @Test
+    void healthParsingSumsSideBySideBatteryCells() {
+        // Two batteries listed side by side in ONE row: only summing every mWh cell
+        // after the label yields the pack's health (90,000 design / 60,000 full).
+        String html = """
+                <html><body>
+                <table>
+                <tr><td><span class="label">DESIGN CAPACITY</span></td><td>60,000 mWh</td><td>30,000 mWh</td></tr>
+                <tr><td><span class="label">FULL CHARGE CAPACITY</span></td><td>30,000 mWh</td><td>30,000 mWh</td></tr>
+                <tr><td><span class="label">CYCLE COUNT</span></td><td>10</td><td>20</td></tr>
+                </table>
+                </body></html>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseHtml(html);
+        assertEquals(90000, h.designCapacityMwh(), "both batteries' design capacity");
+        assertEquals(60000, h.fullChargeCapacityMwh(), "both batteries' full charge capacity");
+        assertEquals(66.7, h.healthPercent(), 0.1, "60,000/90,000 - not battery 1's 50%");
+    }
+
+    @Test
+    void missingFullChargeCapacityReportsUnknownHealth() {
+        // Design present, full charge absent: unknown (-1), not a negative %.
+        BatteryHealthService.Health h = BatteryHealthService.parseHtml(
+                "<td><span class=\"label\">DESIGN CAPACITY</span></td><td>50,000 mWh</td>");
+        assertEquals(-1.0, h.healthPercent(), 0.001);
+    }
+
+    // ── BatteryHealthService XML parsing + per-battery model ──────────────────
+
+    @Test
+    void xmlParsingReadsPerBatteryDetail() throws Exception {
+        String xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <BatteryReport xmlns="http://schemas.microsoft.com/battery/2012">
+                  <ReportInformation><ScanTime>2026-12-05T08:00:00Z</ScanTime></ReportInformation>
+                  <Batteries>
+                    <Battery>
+                      <Id>PABAS0241231</Id>
+                      <Manufacturer>ACME Corp</Manufacturer>
+                      <SerialNumber>SN12345</SerialNumber>
+                      <Chemistry>LION</Chemistry>
+                      <LongTerm>1</LongTerm>
+                      <RelativeCapacity>0</RelativeCapacity>
+                      <DesignCapacity>60000</DesignCapacity>
+                      <FullChargeCapacity>51000</FullChargeCapacity>
+                      <CycleCount>45</CycleCount>
+                    </Battery>
+                    <Battery>
+                      <Id>PABAS0241232</Id>
+                      <Manufacturer>ACME Corp</Manufacturer>
+                      <SerialNumber>SN12346</SerialNumber>
+                      <Chemistry>LION</Chemistry>
+                      <LongTerm>1</LongTerm>
+                      <RelativeCapacity>0</RelativeCapacity>
+                      <DesignCapacity>30000</DesignCapacity>
+                      <FullChargeCapacity>29000</FullChargeCapacity>
+                      <CycleCount>10</CycleCount>
+                    </Battery>
+                  </Batteries>
+                </BatteryReport>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseXml(xml);
+        assertEquals(2, h.batteries().size(), "two installed batteries");
+        assertEquals("PABAS0241231", h.batteries().get(0).name());
+        assertEquals("LION", h.batteries().get(0).chemistry());
+        assertEquals(90000, h.designCapacityMwh(), "pack design sums both batteries");
+        assertEquals(80000, h.fullChargeCapacityMwh(), "pack full sums both batteries");
+        assertEquals(88.9, h.healthPercent(), 0.1, "80,000/90,000");
+        assertEquals(45, h.cycleCount(), "first valid cycle count");
+        assertEquals("powercfg /batteryreport /xml", h.source());
+    }
+
+    @Test
+    void xmlParsingHandlesShortTermBattery() throws Exception {
+        // A UPS/peripheral battery must not inflate pack design capacity.
+        String xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <BatteryReport xmlns="http://schemas.microsoft.com/battery/2012">
+                  <ReportInformation><ScanTime>2026-12-05T08:00:00Z</ScanTime></ReportInformation>
+                  <Batteries>
+                    <Battery>
+                      <Id>LAPTOP1</Id>
+                      <LongTerm>1</LongTerm>
+                      <RelativeCapacity>0</RelativeCapacity>
+                      <DesignCapacity>50000</DesignCapacity>
+                      <FullChargeCapacity>45000</FullChargeCapacity>
+                      <CycleCount>5</CycleCount>
+                    </Battery>
+                    <Battery>
+                      <Id>UPS1</Id>
+                      <LongTerm>0</LongTerm>
+                      <RelativeCapacity>0</RelativeCapacity>
+                      <DesignCapacity>100000</DesignCapacity>
+                      <FullChargeCapacity>100000</FullChargeCapacity>
+                      <CycleCount>0</CycleCount>
+                    </Battery>
+                  </Batteries>
+                </BatteryReport>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseXml(xml);
+        assertEquals(50000, h.designCapacityMwh(), "UPS excluded from pack design");
+        assertEquals(45000, h.fullChargeCapacityMwh(), "UPS excluded from pack full");
+        assertEquals(90.0, h.healthPercent(), 0.01);
+    }
+
+    @Test
+    void xmlIncompletePackDoesNotFabricateHealth() throws Exception {
+        String xml = """
+                <?xml version="1.0" encoding="utf-8"?>
+                <BatteryReport xmlns="http://schemas.microsoft.com/battery/2012">
+                  <ReportInformation><ScanTime>2026-12-05T08:00:00Z</ScanTime></ReportInformation>
+                  <Batteries>
+                    <Battery>
+                      <Id>B1</Id><LongTerm>1</LongTerm><RelativeCapacity>0</RelativeCapacity>
+                      <FullChargeCapacity>50000</FullChargeCapacity><CycleCount>10</CycleCount>
+                    </Battery>
+                    <Battery>
+                      <Id>B2</Id><LongTerm>1</LongTerm><RelativeCapacity>0</RelativeCapacity>
+                      <DesignCapacity>10000</DesignCapacity>
+                      <FullChargeCapacity>9000</FullChargeCapacity><CycleCount>20</CycleCount>
+                    </Battery>
+                  </Batteries>
+                </BatteryReport>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseXml(xml);
+        assertEquals(-1, h.designCapacityMwh(), "incomplete pack design must be unknown, not a partial sum");
+        assertEquals(-1, h.fullChargeCapacityMwh(), "incomplete pack full must be unknown, not a cross-battery sum");
+        assertEquals(-1.0, h.healthPercent(), 0.001);
+        assertEquals(10, h.cycleCount(), "first valid long-term cycle count");
+    }
+
+    @Test
+    void htmlIncompleteAndMissingCapacitiesAreUnknown() {
+        String incomplete = """
+                <table>
+                <tr><td><span class="label">DESIGN CAPACITY</span></td><td></td><td>10,000 mWh</td></tr>
+                <tr><td><span class="label">FULL CHARGE CAPACITY</span></td><td>50,000 mWh</td><td>9,000 mWh</td></tr>
+                <tr><td><span class="label">CYCLE COUNT</span></td><td>-</td><td>45</td></tr>
+                </table>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseHtml(incomplete);
+        assertEquals(-1, h.designCapacityMwh());
+        assertEquals(-1, h.fullChargeCapacityMwh());
+        assertEquals(-1.0, h.healthPercent(), 0.001);
+        assertEquals(45, h.cycleCount(), "second battery's valid cycle count");
+
+        BatteryHealthService.Health none = BatteryHealthService.parseHtml("<html>No batteries installed</html>");
+        assertEquals(-1, none.designCapacityMwh());
+        assertEquals(-1, none.fullChargeCapacityMwh());
+        assertEquals(-1.0, none.healthPercent(), 0.001);
+        assertTrue(none.batteries().isEmpty());
+    }
+
+    @Test
+    void healthLabelAboveNominalAndSuspect() {
+        assertEquals("Health: 102% (normal)", BatteryHealthService.healthLabel(102.0));
+        assertEquals("Health: 110% (above nominal)", BatteryHealthService.healthLabel(110.0));
+        assertEquals("Health: 130% (suspect estimate)", BatteryHealthService.healthLabel(130.0));
+        assertEquals("Health: --", BatteryHealthService.healthLabel(-1.0));
+    }
+
+    @Test
+    void chargeCapHintFieldCanRepresentFutureObservation() {
+        // The record field exists for a future observation-based detector; parsing
+        // a single report must not set it from FCC ratio alone.
+        List<BatteryHealthService.Battery> bs = new ArrayList<>();
+        bs.add(new BatteryHealthService.Battery("Pack", null, null, "Li-ion", 60000, 48000, 45, true, false, 80.0));
+        BatteryHealthService.Health h = new BatteryHealthService.Health(
+                60000, 48000, 45, 80.0, bs, "xml", Instant.now(), false, true);
+        assertTrue(h.chargeCapHint(), "record should retain a future detector's hint");
+    }
+
+    @Test
+    void capacityRatioAloneDoesNotClaimChargeCapOrUnstable() {
+        String aged80 = """
+                <table>
+                <tr><td><span class="label">DESIGN CAPACITY</span></td><td>60,000 mWh</td></tr>
+                <tr><td><span class="label">FULL CHARGE CAPACITY</span></td><td>48,000 mWh</td></tr>
+                </table>
+                """;
+        BatteryHealthService.Health h = BatteryHealthService.parseHtml(aged80);
+        assertEquals(80.0, h.healthPercent(), 0.01);
+        assertFalse(h.chargeCapHint(), "80% FCC/design can simply be an aged battery");
+        assertFalse(h.estimateUnstable(), "low health alone is aging, not an unstable estimate");
+
+        String suspect120 = aged80
+                .replace("60,000 mWh", "50,000 mWh")
+                .replace("48,000 mWh", "60,000 mWh");
+        assertTrue(BatteryHealthService.parseHtml(suspect120).estimateUnstable(),
+                ">115% remains a suspect above-nominal estimate");
+    }
+
+    @Test
+    void noChargeCapHintNearFullDesign() {
+        List<BatteryHealthService.Battery> bs = new ArrayList<>();
+        bs.add(new BatteryHealthService.Battery("Pack", null, null, "Li-ion", 60000, 57000, 45, true, false, 95.0));
+        BatteryHealthService.Health h = new BatteryHealthService.Health(
+                60000, 57000, 45, 95.0, bs, "xml", Instant.now(), false, false);
+        assertFalse(h.chargeCapHint(), ">95% is near design - no cap hint");
+    }
+
+    // ── Settings persistence ──────────────────────────────────────────────────
+
+    @Test
+    void settingsSaveThenLoadRoundTripsEveryField(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        java.util.prefs.Preferences prefs = java.util.prefs.Preferences.userRoot()
+                .node("BatterySaverTest/" + java.util.UUID.randomUUID());
+        Path json = dir.resolve("config.json");
+        try {
+            SettingsService.Config c = new SettingsService.Config();
+            c.lowBatteryThreshold = 25;
+            c.criticalBatteryThreshold = 7;
+            c.dimPercent = 35;
+            c.autoStart = false;
+            c.autoSaverAtPercent = 15;
+            c.chargeLimitPercent = 85;
+            c.chargeLimitEnabled = false;
+            c.hotkeyModifiers = 0x0005;
+            c.hotkeyVk = 0x50;
+            c.idleDimmingEnabled = false;
+            c.idleMinutes = 4;
+            c.updateCheckEnabled = true;
+            c.updateRepoSlug = "owner/repo";
+            c.theme = "Light";
+            c.ecoQosEnabled = false;
+            c.ecoQosWhitelistStr = "a.exe, b.exe";
+
+            assertTrue(SettingsService.saveTo(c, json, prefs));
+            SettingsService.Config loaded = SettingsService.loadFrom(json, prefs);
+            for (java.lang.reflect.Field f : SettingsService.Config.class.getFields()) {
+                assertEquals(f.get(c), f.get(loaded), "field not persisted: " + f.getName());
+            }
+        } finally {
+            try { prefs.removeNode(); } catch (Exception ignored) {}
+        }
+    }
+
+    @Test
+    void configCopyIncludesEveryField() throws Exception {
+        // A field added to Config but forgotten in copy() loses the user's setting
+        // on every save - this reflection check fails the build instead.
+        SettingsService.Config src = new SettingsService.Config();
+        int i = 1;
+        for (java.lang.reflect.Field f : SettingsService.Config.class.getFields()) {
+            if (f.getType() == int.class) f.setInt(src, i++);
+            else if (f.getType() == boolean.class) f.setBoolean(src, i++ % 2 == 0);
+            else if (f.getType() == String.class) f.set(src, "v" + i++);
+        }
+        SettingsService.Config copy = src.copy();
+        for (java.lang.reflect.Field f : SettingsService.Config.class.getFields()) {
+            assertEquals(f.get(src), f.get(copy), "copy() missed field: " + f.getName());
+        }
+    }
+
+    @Test
+    void settingsJsonEscapesControlCharacters() {
+        SettingsService.Config c = new SettingsService.Config();
+        c.updateRepoSlug = "line1\nline2\ttab\"quote\\slash";
+        SettingsService.Config back = SettingsService.fromJson(SettingsService.toJson(c));
+        assertNotNull(back, "control characters must stay valid JSON");
+        assertEquals(c.updateRepoSlug, back.updateRepoSlug);
+    }
+
+    // ── Modern Standby detection ──────────────────────────────────────────────
+
+    @Test
+    void modernStandbyOnlyCountsAvailableSection() {
+        String s3Only = """
+                The following sleep states are available on this system:
+                    Standby (S3)
+                    Hibernate
+                The following sleep states are not available on this system:
+                    Standby (S0 Low Power Idle)  - The system firmware does not support this.
+                    Hybrid Sleep
+                """;
+        assertFalse(ModernStandbyService.parseModernStandby(s3Only),
+                "S0 listed as NOT available on S3-only hardware is not Modern Standby");
+
+        String s0 = """
+                The following sleep states are available on this system:
+                    Standby (S0 Low Power Idle)  Network Connected
+                    Hibernate
+                The following sleep states are not available on this system:
+                    Standby (S3)
+                """;
+        assertTrue(ModernStandbyService.parseModernStandby(s0));
+    }
+
+    // ── Power-plan name classification ────────────────────────────────────────
+
+    @Test
+    void saverNameDoesNotMatchRecommended() {
+        assertFalse(PowerPlanService.isSaverName("balanced (recommended)"),
+                "'Recommended' contains 'eco' but is not a saver plan");
+        assertTrue(PowerPlanService.isSaverName("power saver"));
+        assertTrue(PowerPlanService.isSaverName("eco mode"));
+    }
+
+    // ── Battery history cache ─────────────────────────────────────────────────
+
+    @Test
+    void historyAppendKeepsParsedCacheCoherent(@org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path file = dir.resolve("history.csv");
+        BatteryHistoryService svc = new BatteryHistoryService(file);
+        svc.append(80, false);
+        assertEquals(1, svc.readAll().size()); // warm the cache
+        svc.append(79, false);
+        List<BatteryHistoryService.Entry> rows = svc.readAll();
+        assertEquals(2, rows.size(), "appended sample must be visible");
+        assertEquals(79, rows.get(1).percent());
     }
 
     /** Notification stub - tests must not pop real tray balloons. */

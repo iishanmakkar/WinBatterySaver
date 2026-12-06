@@ -66,7 +66,19 @@ public final class GamingGuard {
      * busy, or a fullscreen app - i.e. a performance-sensitive session where a
      * battery saver should change nothing and throttle nothing.
      */
+    private static volatile boolean cachedGaming;
+    private static volatile long cachedGamingAtMs;
+
     public static boolean isGamingFullscreen() {
+        long now = System.currentTimeMillis();
+        if (now - cachedGamingAtMs < 2_000) return cachedGaming;
+        boolean result = computeGamingFullscreen();
+        cachedGaming = result;
+        cachedGamingAtMs = now;
+        return result;
+    }
+
+    private static boolean computeGamingFullscreen() {
         UserNotificationState s = userNotificationState();
         if (s == UserNotificationState.RUNNING_D3D_FULL_SCREEN
                 || s == UserNotificationState.PRESENTATION_MODE
@@ -91,6 +103,18 @@ public final class GamingGuard {
 
     private static boolean isFullscreenWindow(User32 user32, WinDef.HWND hwnd) {
         try {
+            // A maximized window covers the whole monitor on displays without a
+            // taskbar (secondary monitors, auto-hide) but is no game. The desktop
+            // and shell windows cover it too.
+            com.batterysaver.interop.User32Ext ext = com.batterysaver.interop.User32Ext.INSTANCE;
+            if (ext.IsIconic(hwnd) || ext.IsZoomed(hwnd)) return false;
+            char[] cls = new char[256];
+            int n = ext.GetClassName(hwnd, cls, cls.length);
+            String className = n > 0 ? new String(cls, 0, n) : "";
+            if (className.equals("Progman") || className.equals("WorkerW")
+                    || className.equals("Shell_TrayWnd") || className.equals("Screensaver")) {
+                return false;
+            }
             WinDef.RECT win = new WinDef.RECT();
             if (!user32.GetWindowRect(hwnd, win)) return false;
 

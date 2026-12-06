@@ -32,6 +32,33 @@ public class EcoQosStateStressTest {
     }
 
     @Test
+    void mergeRestorePreservesInterveningExternalChanges() {
+        PowerThrottlingState prior = PowerThrottlingState.reset();
+        PowerThrottlingState applied = PowerThrottlingState.throttleOnWithTimerResolution(); // control/state = 0x5
+
+        // No intervening change: revert controlled bits to prior (0).
+        PowerThrottlingState restored = EcoQosThrottleService.mergeRestore(applied.copy(), applied, prior);
+        assertEquals(0, restored.ControlMask);
+        assertEquals(0, restored.StateMask);
+
+        // Prior had EXECUTION_SPEED on. User externally clears it (current=TIMER only);
+        // TIMER still equals applied so it reverts to prior's 0, while the user's
+        // EXECUTION_SPEED=0 is preserved (a verbatim snapshot would wrongly restore 1).
+        PowerThrottlingState priorOn = PowerThrottlingState.throttleOn();
+        PowerThrottlingState current = applied.copy();
+        current.ControlMask = 0x4;
+        current.StateMask = 0x4;
+        restored = EcoQosThrottleService.mergeRestore(current, applied, priorOn);
+        assertEquals(0, restored.ControlMask, "user-cleared bit preserved, owned TIMER bit reverted");
+        assertEquals(0, restored.StateMask, "user-cleared bit preserved, owned TIMER bit reverted");
+
+        // Prior had EXECUTION_SPEED on, current still equals applied: revert to prior.
+        restored = EcoQosThrottleService.mergeRestore(applied.copy(), applied, priorOn);
+        assertEquals(0x1, restored.ControlMask);
+        assertEquals(0x1, restored.StateMask);
+    }
+
+    @Test
     @EnabledOnOs(OS.WINDOWS)
     void timerResolutionRoundTripAndRestoreOnOwnChild() throws Exception {
         Process child = new ProcessBuilder("cmd.exe", "/c", "ping -n 60 127.0.0.1").start();

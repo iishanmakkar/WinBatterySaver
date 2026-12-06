@@ -23,7 +23,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Preview + screenshot harness.
  *
  * {@code --screenshot <dir>}: build the REAL UI with NO power changes and NO fabricated data, exercise every
- * tab, render each to a PNG, then exit. It never constructs a polling
+ * tab, render each to a PNG, then exit. {@code --preview} shows the same real UI and writes nothing. It never constructs a polling
  * view-model, never touches power plans / brightness / process throttling, never
  * registers autostart, never phones home, and never kills anything. Used to
  * verify UI/UX and produce screenshots for docs without changing system power.
@@ -45,11 +45,16 @@ public final class ScreenshotMode {
     }
 
     public static final class ScreenshotApp extends Application {
+        /** "screenshot" writes PNGs; "preview" only shows the real UI. */
+        private static String mode = "screenshot";
+
         @Override
         public void start(Stage primaryStage) {
             try {
-                Path outDir = Path.of(outputDir(getParameters().getRaw()));
-                Files.createDirectories(outDir);
+                java.util.List<String> raw = getParameters().getRaw();
+                mode = raw.stream().anyMatch(a -> a.equalsIgnoreCase("--screenshot")) ? "screenshot" : "preview";
+                Path outDir = Path.of(outputDir(raw));
+                if (mode.equals("screenshot")) Files.createDirectories(outDir);
 
                 SettingsService.Config cfg = new SettingsService.Config();
                 cfg.autoSaverAtPercent = 0;      // never auto-change power
@@ -58,15 +63,22 @@ public final class ScreenshotMode {
                 cfg.chargeLimitEnabled = false;  // no notifications
                 cfg.autoStart = false;           // never touch autostart
 
-                BatteryHistoryService hist = new BatteryHistoryService(outDir.resolve(java.util.UUID.randomUUID() + ".csv"));
+                Path histDir = mode.equals("screenshot") ? outDir : Path.of(System.getProperty("java.io.tmpdir"));
+                BatteryHistoryService hist = new BatteryHistoryService(histDir.resolve(java.util.UUID.randomUUID() + ".csv"));
                 MainViewModel vm = MainViewModel.forPreview(cfg, hist);
                 // no fabricated data; temp history starts empty
                 ExpandedView view = new ExpandedView(vm, hist, new BatteryHealthService(),
-                        () -> {}, () -> {}, () -> {}, () -> {});
+                        null, null, null, null);
                 Stage stage = view.createStage();
                 stage.setTitle("Pacekiln - Screenshot preview");
                 stage.show();
 
+                if (mode.equals("preview")) {
+                    // Show-only: exercise the tab switcher, write nothing, and stay
+                    // open until the user closes the window.
+                    view.selectTab("Status");
+                    return;
+                }
                 final Path dir = outDir;
                 Platform.runLater(() -> captureTabs(view, stage.getScene(), dir, 0));
             } catch (Throwable t) {
@@ -78,12 +90,13 @@ public final class ScreenshotMode {
 
         private static void captureTabs(ExpandedView view, Scene scene, Path dir, int idx) {
             if (idx >= TABS.length) {
-                for (String tab : TABS) {
-                    if (!Files.isRegularFile(dir.resolve("wbs-" + tab.toLowerCase(java.util.Locale.ROOT) + ".png"))) failures.incrementAndGet();
+                // Per-run result, not file existence: a stale PNG must not pass a failed run.
+                if (failures.get() > 0) {
+                    System.err.println("Screenshot mode failed: " + failures.get() + " tab(s) failed");
+                    Platform.exit();
+                    System.exit(1);
                 }
-                if (failures.get() > 0) System.err.println("Screenshot mode failed: " + failures.get() + " tab(s) missing");
                 Platform.exit();
-                if (failures.get() > 0) System.exit(1);
                 return;
             }
             String name = TABS[idx];

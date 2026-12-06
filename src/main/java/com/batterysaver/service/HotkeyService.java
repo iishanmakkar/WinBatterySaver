@@ -25,8 +25,22 @@ public class HotkeyService {
     private volatile HWND hwnd; // written by pump thread, read by unregister() - must be volatile
     private Thread pumpThread;
     private volatile boolean running = false;
-    private WindowProc wndProc; // keep strong ref to avoid GC
-    private Runnable onPress;
+    // Per-registration ownership: an old pump thread must never keep looping
+    // (or clean up a newer registration's window) after register() replaces it.
+    private volatile java.util.concurrent.atomic.AtomicBoolean registrationActive;
+    // JNA callbacks need a strong reference: RegisterClassEx keeps the FIRST
+    // callback pointer, but a field overwritten by the next registration could
+    // be GC'd and crash on the next WM_HOTKEY.
+    private static final java.util.List<WindowProc> WND_PROCS = new java.util.concurrent.CopyOnWriteArrayList<>();
+    // Serializes the active-check + RegisterHotKey window so a superseded pump
+    // can never register after unregister() has timed out its join.
+    private final Object registrationLock = new Object();
+    private volatile Runnable onPress;
+    // Last combo that actually registered: a failed change must not leave the
+    // app with no hotkey at all.
+    private volatile int lastGoodModifiers;
+    private volatile int lastGoodVk;
+    private static final int MOD_NOREPEAT = 0x4000;
 
     // Legacy constructor for backward compat
     public HotkeyService(Runnable onPress) {
@@ -44,8 +58,16 @@ public class HotkeyService {
      * @param onPress   callback on hotkey press (dispatched to FX thread)
      */
     public synchronized void register(int modifiers, int vk, Runnable onPress) {
+        if (modifiers == 0 || vk == 0) {
+            System.err.println("HotkeyService: refusing bare-key hotkey (modifiers=0 or vk=0)");
+            return;
+        }
         if (running) unregister();
+        final int previousMods = lastGoodModifiers;
+        final int previousVk = lastGoodVk;
         this.onPress = onPress;
+        java.util.concurrent.atomic.AtomicBoolean active = new java.util.concurrent.atomic.AtomicBoolean(true);
+        registrationActive = active;
         running = true;
 
         pumpThread = new Thread(() -> {
@@ -56,7 +78,7 @@ public class HotkeyService {
             try {
                 HINSTANCE hInst = Kernel32.INSTANCE.GetModuleHandle(null);
 
-                wndProc = new WindowProc() {
+                WindowProc proc = new WindowProc() {
                     @Override
                     public LRESULT callback(HWND hWnd, int uMsg, WPARAM wParam, LPARAM lParam) {
                         if (uMsg == WinUser.WM_HOTKEY) {
@@ -78,9 +100,12 @@ public class HotkeyService {
                     }
                 };
 
+                // Only the FIRST proc is ever used by the registered window class;
+                // retain just that one for the process lifetime (no growth per save).
+                synchronized (WND_PROCS) { if (WND_PROCS.isEmpty()) WND_PROCS.add(proc); }
                 WNDCLASSEX wc = new WNDCLASSEX();
                 wc.cbSize = wc.size();
-                wc.lpfnWndProc = wndProc;
+                wc.lpfnWndProc = proc;
                 wc.hInstance = hInst;
                 wc.lpszClassName = CLASS_NAME;
 
@@ -94,32 +119,50 @@ public class HotkeyService {
 
                 if (localHwnd == null) {
                     System.err.println("HotkeyService: CreateWindowEx failed");
-                    running = false;
+                    if (registrationActive == active) running = false;
                     return;
                 }
-                hwnd = localHwnd; // publish for unregister()'s PostMessage
-
-                boolean ok = User32.INSTANCE.RegisterHotKey(localHwnd, HOTKEY_ID, modifiers, vk);
-                if (!ok) {
-                    System.err.println("HotkeyService: RegisterHotKey failed - hotkey already in use?");
-                    // Still run message loop so we can unregister cleanly later
+                // Superseded while starting up: never steal the hotkey ID from the
+                // registration that replaced us. Check + register are atomic
+                // against unregister()'s active=false under registrationLock.
+                synchronized (registrationLock) {
+                    if (!active.get()) return;
+                    hwnd = localHwnd; // publish for unregister()'s PostMessage
+                    // MOD_NOREPEAT: without it, holding the combo toggles repeatedly.
+                    boolean ok = User32.INSTANCE.RegisterHotKey(localHwnd, HOTKEY_ID, modifiers | MOD_NOREPEAT, vk);
+                    if (ok) {
+                        lastGoodModifiers = modifiers;
+                        lastGoodVk = vk;
+                    } else {
+                        System.err.println("HotkeyService: RegisterHotKey failed - hotkey already in use?");
+                        // Restore the previously working combo: the old binding
+                        // was already released, so otherwise NO hotkey works.
+                        boolean restored = previousMods != 0 && previousVk != 0
+                                && User32.INSTANCE.RegisterHotKey(localHwnd, HOTKEY_ID, previousMods | MOD_NOREPEAT, previousVk);
+                        if (restored) {
+                            System.err.println("HotkeyService: previous hotkey restored");
+                        } else if (registrationActive == active) {
+                            running = false; // no hotkey is active - do not claim otherwise
+                        }
+                    }
                 }
 
                 MSG msg = new MSG();
-                while (running) {
+                while (active.get()) {
                     int ret = User32.INSTANCE.GetMessage(msg, null, 0, 0);
                     if (ret == 0 || ret == -1) break; // WM_QUIT or error
                     User32.INSTANCE.TranslateMessage(msg);
                     User32.INSTANCE.DispatchMessage(msg);
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
                 System.err.println("HotkeyService pump error: " + e.getMessage());
             } finally {
                 // Cleanup ONLY this thread's window, on this thread (Windows requires
                 // DestroyWindow from the creating thread)
                 cleanupNative(localHwnd);
-                // Don't clobber a newer registration's published handle
+                // Don't clobber a newer registration's published handle/state
                 if (localHwnd != null && localHwnd.equals(hwnd)) hwnd = null;
+                if (registrationActive == active) running = false;
             }
         }, "hotkey-pump");
         pumpThread.setDaemon(true);
@@ -135,6 +178,10 @@ public class HotkeyService {
     }
 
     public synchronized void unregister() {
+        java.util.concurrent.atomic.AtomicBoolean active = registrationActive;
+        synchronized (registrationLock) {
+            if (active != null) active.set(false); // the pump's own loop now exits
+        }
         running = false;
         // WM_CLOSE is dispatched on the pump thread, where WM_DESTROY posts
         // WM_QUIT to the correct (pump) thread's queue and cleanupNative() runs
@@ -148,12 +195,10 @@ public class HotkeyService {
             try { pumpThread.join(1000); } catch (InterruptedException ignored) {}
             pumpThread = null;
         }
-        // Last resort if the pump thread died without cleaning up its own window
-        HWND leftover = hwnd;
-        if (leftover != null) {
-            cleanupNative(leftover);
-            hwnd = null;
-        }
+        // Never call DestroyWindow from this thread - Windows requires the
+        // window-owning thread. If the pump is stuck it is a daemon and cleans up
+        // its own window when it wakes.
+        registrationActive = null;
     }
 
     public boolean isRunning() { return running; }

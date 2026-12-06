@@ -1,6 +1,6 @@
 # Signing Pacekiln for Windows
 
-The build signs the launcher before creating the installers and ZIP. It then signs each installer before computing checksums. Run these commands from the repository root on Windows with the JDK 17 toolchain and WiX available.
+The build signs the launcher before creating the installers and ZIP. It then signs each installer before computing checksums. Run these commands from the repository root on Windows with the JDK 21 toolchain and WiX available.
 
 ## Local signing
 

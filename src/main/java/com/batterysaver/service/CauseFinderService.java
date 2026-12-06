@@ -1,5 +1,7 @@
 package com.batterysaver.service;
 
+import com.batterysaver.util.SystemCommands;
+
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -131,11 +133,25 @@ public class CauseFinderService {
     }
 
     private void runPowercfg(String... cmd) {
+        Process p = null;
         try {
-            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
-            p.getInputStream().readAllBytes();
-            p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS);
-            p.destroyForcibly();
-        } catch (Exception ignored) {}
+            p = SystemCommands.builder(cmd).redirectErrorStream(true).start();
+            // Drain concurrently: reading stdout inline blocked forever if the
+            // child never closes the pipe, making the 120s timeout dead code.
+            final Process proc = p;
+            Thread drain = new Thread(() -> {
+                try { proc.getInputStream().transferTo(java.io.OutputStream.nullOutputStream()); }
+                catch (Exception ignored) {}
+            }, "energy-report-io");
+            drain.setDaemon(true);
+            drain.start();
+            if (!p.waitFor(120, java.util.concurrent.TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                p.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (p != null && p.isAlive()) p.destroyForcibly();
+        }
     }
 }

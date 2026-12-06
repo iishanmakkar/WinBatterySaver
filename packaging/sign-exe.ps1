@@ -17,12 +17,18 @@ $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
 $certificate = $store.Certificates | Where-Object { $_.Thumbprint -eq $Thumbprint } | Select-Object -First 1
 $store.Close()
 if (-not $certificate -or -not $certificate.HasPrivateKey) { throw "Signing certificate $Thumbprint not found in CurrentUser\\My" }
+# http, not https: some PowerShell 5.1 builds reject an https timestamp URL
+# with "must be fully qualified"; the server still issues a valid timestamp.
 $result = Set-AuthenticodeSignature -FilePath $Path `
     -HashAlgorithm SHA256 `
     -Certificate $certificate `
     -TimestampServer 'http://timestamp.digicert.com'
 Write-Output $result.Status
 $signed = Get-AuthenticodeSignature -FilePath $Path
-if ($signed.Status -notin @('Valid','NotTrusted') -or $signed.SignerCertificate.Thumbprint -ne $Thumbprint -or !$signed.TimeStamperCertificate) {
+# Some systems report an untrusted self-signed root as UnknownError (with that
+# message) instead of NotTrusted - the signature itself is still intact.
+$okStatus = $signed.Status -in @('Valid','NotTrusted') -or
+    ($signed.Status -eq 'UnknownError' -and $signed.StatusMessage -match 'not trusted')
+if (-not $okStatus -or $signed.SignerCertificate.Thumbprint -ne $Thumbprint -or !$signed.TimeStamperCertificate) {
     throw "Expected timestamped signature missing or invalid on $Path ($($signed.Status))"
 }

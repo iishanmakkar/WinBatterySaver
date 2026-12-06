@@ -14,7 +14,9 @@ public final class WindowsHardwareCapabilities {
                 registryString("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemManufacturer"),
                 registryString("HARDWARE\\DESCRIPTION\\System\\BIOS", "SystemProductName"),
                 energyMeterDescription(),
-                "OEM firmware-dependent; no universal Windows charge-limit API");
+                // Detection only: reads documented vendor BIOS classes / registry
+                // mirrors; it never writes a charge threshold.
+                OemChargeControlService.detect(false).summary());
     }
 
     static String format(Snapshot s) {

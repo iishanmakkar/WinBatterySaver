@@ -1,5 +1,7 @@
 package com.batterysaver.service;
 
+import com.batterysaver.util.SystemCommands;
+
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.util.concurrent.TimeUnit;
@@ -36,23 +38,30 @@ public class BrightnessService {
 
     public void setBrightness(int percent) throws UnsupportedOperationException {
         if (percent < 0 || percent > 100) throw new IllegalArgumentException("percent 0-100");
-        // Use WmiMonitorBrightnessMethods.WmiSetBrightness(1, percent) with 1s timeout
-        String script = String.format(
+        // Use WmiMonitorBrightnessMethods.WmiSetBrightness(1, percent) with 1s timeout.
+        // The CIM ReturnValue MUST be checked: a rejected change is not an exception,
+        // so the old script printed OK even when the display refused the brightness.
+        // Locale.ROOT: %d under e.g. ar-EG would emit Arabic-Indic digits and the
+        // PowerShell script would silently fail the WMI call.
+        String script = String.format(java.util.Locale.ROOT,
                 "$m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods; " +
-                "if ($m) { Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{ Timeout=1; Brightness=%d } | Out-Null; Write-Output OK } else { Write-Output NO_WMI }",
+                "if ($m) { try { $r = Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness " +
+                "-Arguments @{ Timeout=1; Brightness=%d } -ErrorAction Stop; " +
+                "if ($r.ReturnValue -eq 0) { Write-Output OK } else { Write-Output ('FAIL:' + $r.ReturnValue) } } " +
+                "catch { Write-Output FAIL } } else { Write-Output NO_WMI }",
                 percent);
         String out = runPowerShell(script);
         if (out == null) {
             throw new UnsupportedOperationException("Brightness control unsupported (PowerShell timed out or blocked by EDR)");
         }
         if (!"OK".equalsIgnoreCase(out)) {
-            throw new UnsupportedOperationException("Brightness control unsupported on this display");
+            throw new UnsupportedOperationException("Brightness change was not accepted by the display: " + out);
         }
     }
 
     private String runPowerShell(String script) {
         try {
-            ProcessBuilder pb = new ProcessBuilder(
+            ProcessBuilder pb = SystemCommands.builder(
                     "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script);
             pb.redirectErrorStream(true);
             Process p = pb.start();

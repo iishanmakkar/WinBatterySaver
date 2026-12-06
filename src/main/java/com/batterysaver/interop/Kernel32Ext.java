@@ -81,6 +81,9 @@ public interface Kernel32Ext extends StdCallLibrary {
     /** PID of the current process. */
     int GetCurrentProcessId();
 
+    /** Windows directory (e.g. C:\\Windows) - not affected by a spoofed SystemRoot env var. */
+    int GetSystemWindowsDirectory(char[] lpBuffer, int uSize);
+
     /** Retrieve the session id for a process id. @return true on success. */
     boolean ProcessIdToSessionId(int dwProcessId, com.sun.jna.ptr.IntByReference pSessionId);
 

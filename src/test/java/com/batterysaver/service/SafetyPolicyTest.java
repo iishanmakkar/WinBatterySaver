@@ -56,6 +56,14 @@ public class SafetyPolicyTest {
     }
 
     @Test
+    void neverThrottlesAnotherSessionWhenSelfSessionKnown() {
+        Context ctx = new Context(1000, "wbs.exe", 500, "chrome.exe", false, Set.of(), 1);
+        ProcessFacts otherSession = new ProcessFacts(2000, "someapp.exe", 2, true, false, false, false);
+        assertFalse(SafetyPolicy.shouldThrottle(otherSession, ctx));
+        assertTrue(SafetyPolicy.shouldThrottle(facts(2000, "someapp.exe"), ctx));
+    }
+
+    @Test
     void neverThrottlesForegroundAndSiblingsAndTree() {
         // foreground pid itself
         assertFalse(SafetyPolicy.shouldThrottle(facts(500, "chrome.exe"), BASE));

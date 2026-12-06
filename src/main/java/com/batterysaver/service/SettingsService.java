@@ -66,9 +66,15 @@ public class SettingsService {
     private static Preferences prefs = Preferences.userNodeForPackage(SettingsService.class).node(NODE);
 
     public static Config load() {
-        // Try portable JSON first, then AppData JSON, then Preferences fallback
-        Config cfg = loadFromJson();
+        boolean portable = PortableMode.isPortable();
+        return loadFrom(PortableMode.getConfigPath(), portable ? null : prefs);
+    }
+
+    /** Path/prefs-injected for tests: JSON first, Preferences fallback (migration). */
+    static Config loadFrom(Path jsonPath, Preferences prefs) {
+        Config cfg = loadFromJson(jsonPath);
         if (cfg != null) return cfg;
+        if (prefs == null) return new Config(); // portable mode: no Preferences fallback/mirror
 
         Config c = new Config();
         c.lowBatteryThreshold = prefs.getInt("lowBatteryThreshold", 20);
@@ -87,37 +93,49 @@ public class SettingsService {
         c.theme = prefs.get("theme", "Dark");
         c.ecoQosEnabled = prefs.getBoolean("ecoQosEnabled", true);
         c.ecoQosWhitelistStr = prefs.get("ecoQosWhitelistStr", "logioptionsplus.exe, steam.exe, discord.exe, obs64.exe");
-        // Clamp charge limit
-        if (c.chargeLimitPercent < 60) c.chargeLimitPercent = 60;
-        if (c.chargeLimitPercent > 100) c.chargeLimitPercent = 100;
+        clamp(c);
         return c;
     }
 
-    public static void save(Config cfg) {
-        // Clamp
-        if (cfg.autoSaverAtPercent < 0) cfg.autoSaverAtPercent = 0;
-        if (cfg.autoSaverAtPercent > 60) cfg.autoSaverAtPercent = 60;
-        if (cfg.chargeLimitPercent < 60) cfg.chargeLimitPercent = 60;
-        if (cfg.chargeLimitPercent > 100) cfg.chargeLimitPercent = 100;
+    /** Synchronized: the tray menu (AWT EDT) and Settings save (FX) can both call this.
+     *  @return true only when the JSON write succeeded (callers must not swap live
+     *          config or claim success on false). */
+    public static synchronized boolean save(Config cfg) {
+        return saveTo(cfg, PortableMode.getConfigPath(), PortableMode.isPortable() ? null : prefs);
+    }
 
-        // If portable mode, write JSON next to exe; still mirror to prefs for compat
-        Path jsonPath = PortableMode.getConfigPath();
+    /** Path/prefs-injected for tests; returns true when the JSON write succeeded. */
+    static synchronized boolean saveTo(Config cfg, Path jsonPath, Preferences prefs) {
+        clamp(cfg);
+        boolean jsonOk = true;
+        Path tmp = null;
         try {
             Files.createDirectories(jsonPath.getParent());
             String json = toJson(cfg);
-            Path tmp = jsonPath.resolveSibling(jsonPath.getFileName() + ".tmp");
-            Files.writeString(tmp, json, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
+            // Unique temp name: a fixed ".tmp" let two concurrent saves truncate
+            // each other and move a half-written/older snapshot into place.
+            tmp = Files.createTempFile(jsonPath.getParent(), "config-", ".tmp");
+            Files.writeString(tmp, json, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE);
             try {
                 Files.move(tmp, jsonPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } catch (java.nio.file.AtomicMoveNotSupportedException e) {
                 Files.move(tmp, jsonPath, StandardCopyOption.REPLACE_EXISTING);
             }
+            tmp = null;
         } catch (Exception e) {
+            jsonOk = false;
             System.err.println("SettingsService save JSON failed: " + e.getMessage());
+        } finally {
+            if (tmp != null) { try { Files.deleteIfExists(tmp); } catch (Exception ignored) {} }
         }
 
-        // Mirror to Preferences (migration / fallback)
-        prefs.putInt("lowBatteryThreshold", cfg.lowBatteryThreshold);
+        // Mirror to Preferences (migration / fallback). Portable mode is
+        // self-contained: never mirror or fall back to Preferences there.
+        // Only mirror a SUCCESSFUL JSON write: callers keep the old live config
+        // when saveTo returns false, so the mirror must not resurrect the values
+        // the user was told were not saved.
+        if (prefs != null && jsonOk) {
+            prefs.putInt("lowBatteryThreshold", cfg.lowBatteryThreshold);
         prefs.putInt("criticalBatteryThreshold", cfg.criticalBatteryThreshold);
         prefs.putInt("dimPercent", cfg.dimPercent);
         prefs.putBoolean("autoStart", cfg.autoStart);
@@ -132,12 +150,13 @@ public class SettingsService {
         prefs.put("updateRepoSlug", cfg.updateRepoSlug);
         prefs.put("theme", cfg.theme != null ? cfg.theme : "Dark");
         prefs.putBoolean("ecoQosEnabled", cfg.ecoQosEnabled);
-        prefs.put("ecoQosWhitelistStr", cfg.ecoQosWhitelistStr != null ? cfg.ecoQosWhitelistStr : "");
-        try { prefs.flush(); } catch (Exception ignored) {}
+            prefs.put("ecoQosWhitelistStr", cfg.ecoQosWhitelistStr != null ? cfg.ecoQosWhitelistStr : "");
+            try { prefs.flush(); } catch (Exception ignored) {}
+        }
+        return jsonOk;
     }
 
-    private static Config loadFromJson() {
-        Path path = PortableMode.getConfigPath();
+    private static Config loadFromJson(Path path) {
         try {
             if (Files.isRegularFile(path)) return fromJson(Files.readString(path));
         } catch (java.io.IOException ignored) {}
@@ -168,6 +187,13 @@ public class SettingsService {
     }
 
     static Config fromJson(String json) {
+        if (json == null) return null;
+        String trimmed = json.trim();
+        // A UTF-8 BOM (Notepad) survives trim() and would reject the whole config.
+        if (!trimmed.isEmpty() && trimmed.charAt(0) == '\uFEFF') trimmed = trimmed.substring(1).trim();
+        // Empty/truncated/non-object JSON must fall back to Preferences/defaults,
+        // not silently become a config full of default values.
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null;
         try {
             Config c = new Config();
             c.lowBatteryThreshold = extractInt(json, "lowBatteryThreshold", c.lowBatteryThreshold);
@@ -183,27 +209,73 @@ public class SettingsService {
             c.idleMinutes = extractInt(json, "idleMinutes", c.idleMinutes);
             c.updateCheckEnabled = extractBool(json, "updateCheckEnabled", c.updateCheckEnabled);
             c.updateRepoSlug = extractString(json, "updateRepoSlug", c.updateRepoSlug);
+            // Old builds persisted a REPLACE_ME placeholder: migrate it instead of
+            // leaving "check for updates" permanently refusing the slug.
+            if (c.updateRepoSlug == null || c.updateRepoSlug.isBlank()
+                    || c.updateRepoSlug.contains("REPLACE_ME")) {
+                c.updateRepoSlug = com.batterysaver.constants.AppConstants.GITHUB_REPO;
+            }
             c.theme = extractString(json, "theme", c.theme);
             c.ecoQosEnabled = extractBool(json, "ecoQosEnabled", c.ecoQosEnabled);
             c.ecoQosWhitelistStr = extractString(json, "ecoQosWhitelistStr", c.ecoQosWhitelistStr);
-            if (c.autoSaverAtPercent < 0) c.autoSaverAtPercent = 0;
-            if (c.autoSaverAtPercent > 60) c.autoSaverAtPercent = 60;
-            if (c.chargeLimitPercent < 60) c.chargeLimitPercent = 60;
-            if (c.chargeLimitPercent > 100) c.chargeLimitPercent = 100;
+            clamp(c);
             return c;
         } catch (Exception e) {
             return null;
         }
     }
 
+    /** Keep every numeric setting in its supported range, wherever it came from. */
+    private static void clamp(Config c) {
+        c.lowBatteryThreshold = clampInt(c.lowBatteryThreshold, 0, 100);
+        c.criticalBatteryThreshold = clampInt(c.criticalBatteryThreshold, 0, 100);
+        if (c.criticalBatteryThreshold > c.lowBatteryThreshold) c.criticalBatteryThreshold = c.lowBatteryThreshold;
+        c.dimPercent = clampInt(c.dimPercent, 0, 100);
+        c.autoSaverAtPercent = clampInt(c.autoSaverAtPercent, 0, 60);
+        c.chargeLimitPercent = clampInt(c.chargeLimitPercent, 60, 100);
+        c.idleMinutes = clampInt(c.idleMinutes, 1, 60);
+        c.hotkeyVk = clampInt(c.hotkeyVk, 0, 255);
+        c.hotkeyModifiers = clampInt(c.hotkeyModifiers, 0, 15);
+        // A bare-key hotkey (no modifiers) would fire while typing anywhere.
+        if (c.hotkeyModifiers == 0 || c.hotkeyVk == 0) {
+            c.hotkeyModifiers = 0x0003; // Ctrl+Alt
+            c.hotkeyVk = 0x42;          // B
+        }
+    }
+
+    private static int clampInt(int v, int min, int max) {
+        return v < min ? min : Math.min(v, max);
+    }
+
     private static String esc(String s) {
         if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+        StringBuilder b = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            switch (ch) {
+                case '\\' -> b.append("\\\\");
+                case '"' -> b.append("\\\"");
+                case '\n' -> b.append("\\n");
+                case '\r' -> b.append("\\r");
+                case '\t' -> b.append("\\t");
+                default -> {
+                    if (ch < 0x20) b.append(String.format("\\u%04x", (int) ch));
+                    else b.append(ch);
+                }
+            }
+        }
+        return b.toString();
     }
 
     private static int extractInt(String json, String key, int def) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\"\\s*:\\s*(-?\\d+)").matcher(json);
-        return m.find() ? Integer.parseInt(m.group(1)) : def;
+        if (!m.find()) return def;
+        try {
+            return Integer.parseInt(m.group(1));
+        } catch (NumberFormatException e) {
+            // One out-of-range value must not discard the whole config.
+            return def;
+        }
     }
     private static boolean extractBool(String json, String key, boolean def) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\"\\s*:\\s*(true|false)").matcher(json);
@@ -212,7 +284,29 @@ public class SettingsService {
     private static String extractString(String json, String key, String def) {
         java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"" + key + "\"\\s*:\\s*\"((?:\\\\.|[^\"\\\\])*)\"").matcher(json);
         if (!m.find()) return def;
-        return m.group(1).replace("\\\"", "\"").replace("\\\\", "\\");
+        // Single-pass unescape: chained replace() mangled sequences like \\\"
+        String raw = m.group(1);
+        StringBuilder b = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch != '\\' || i + 1 >= raw.length()) { b.append(ch); continue; }
+            char n = raw.charAt(++i);
+            switch (n) {
+                case '"' -> b.append('"');
+                case '\\' -> b.append('\\');
+                case 'n' -> b.append('\n');
+                case 'r' -> b.append('\r');
+                case 't' -> b.append('\t');
+                case 'u' -> {
+                    if (i + 4 < raw.length()) {
+                        try { b.append((char) Integer.parseInt(raw.substring(i + 1, i + 5), 16)); i += 4; }
+                        catch (NumberFormatException e) { b.append("\\u"); }
+                    } else b.append("\\u");
+                }
+                default -> b.append(n);
+            }
+        }
+        return b.toString();
     }
 
     /** For hotkey display: e.g. 0x0003 + 0x42 -> "Ctrl+Alt+B" */

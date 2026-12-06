@@ -42,30 +42,45 @@ public class BatteryOptimizerService {
     }
 
     private final PowerSaverModeService saver;
-    private final BrightnessService brightness = new BrightnessService();
+    /** User-configured dim level; updatable live when Settings are saved. */
+    private volatile int dimPercent;
 
     /** Shares the app-wide PowerSaverModeService (one restore snapshot). */
-    public BatteryOptimizerService(PowerSaverModeService saver) { this.saver = saver; }
+    public BatteryOptimizerService(PowerSaverModeService saver, int dimPercent) {
+        this.saver = saver;
+        setDimPercent(dimPercent);
+    }
 
-    /** Standalone constructor (tests / one-off use). */
-    public BatteryOptimizerService() { this(new PowerSaverModeService()); }
+    public void setDimPercent(int dimPercent) {
+        this.dimPercent = (dimPercent >= 0 && dimPercent <= 100) ? dimPercent : 40;
+    }
+
+    public int getDimPercent() { return dimPercent; }
+
+    /** Standalone constructor (tests / one-off use) with the default dim level. */
+    public BatteryOptimizerService(PowerSaverModeService saver) { this(saver, 40); }
+
+    public BatteryOptimizerService() { this(new PowerSaverModeService(), 40); }
 
     /**
      * Optimize for battery. Runs on a background thread; never blocks FX.
      * @param doPowerSaver enable Windows Power Saver
-     * @param doBrightness dim brightness to 40% (skipped during fullscreen gaming)
+     * @param doBrightness dim brightness to the configured dimPercent
+     *                     (skipped during fullscreen gaming)
      */
     public Result optimize(boolean doPowerSaver, boolean doBrightness) {
         boolean gaming = com.batterysaver.util.GamingGuard.isGamingFullscreen();
         // F-2: route ALL power-saver + brightness through the shared PowerSaverModeService
         // (one restoration snapshot; no raw brightness bypass). Never claim success on error.
-        // Only enable Power Saver if asked; dimming rides along when enabling. Never
-        // silently turn Power Saver on just to dim brightness.
-        int dim = (doBrightness && !gaming) ? 40 : -1;
+        // Brightness-only optimization dims without touching the power plan.
+        int dim = (doBrightness && !gaming) ? dimPercent : -1;
         boolean psOn = safeActiveReal();
         if (doPowerSaver) {
             try { saver.enable(dim); } catch (Exception e) { System.err.println("Optimize Power Saver failed: " + e.getMessage()); }
             psOn = safeActiveReal();
+        } else if (dim >= 0) {
+            try { saver.enableBrightnessOnly(dim); } catch (Exception e) { System.err.println("Optimize brightness failed: " + e.getMessage()); }
+            // psOn stays the pre-existing plan state; we did not change the plan.
         }
         // honest: "lowered" only if we attempted dimming AND not skipped for gaming;
         // actual verification isn't guaranteed on unsupported displays (non-fatal).
@@ -95,7 +110,9 @@ public class BatteryOptimizerService {
             String name = e.getKey();
             double cpu = e.getValue();
             if (cpu < 5.0) return String.format("Top: %s (%.1f%% CPU) - low impact, no need to close.", name, cpu);
-            String lower = name.toLowerCase();
+            // Locale.ROOT: Turkish lowercases 'I' to 'ı' and would misclassify
+            // protected process names in suggestions.
+            String lower = name.toLowerCase(java.util.Locale.ROOT);
             if (isSystem(lower)) return String.format("Top: %s (%.1f%%) system - do not close. Check next.", name, cpu);
             if (isProtected(lower)) return String.format("Top: %s (%.1f%%) - leave it running.", name, cpu);
             return String.format("Top drainer: %s (%.1f%% CPU) - close it yourself if you don't need it.", name, cpu);

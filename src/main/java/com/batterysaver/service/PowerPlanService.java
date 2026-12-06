@@ -2,6 +2,7 @@ package com.batterysaver.service;
 
 import com.batterysaver.interop.Kernel32Ext;
 import com.batterysaver.interop.PowrProfExt;
+import com.batterysaver.util.SystemCommands;
 import com.sun.jna.Pointer;
 import com.sun.jna.ptr.PointerByReference;
 
@@ -15,15 +16,28 @@ public class PowerPlanService {
     public static final String POWER_SAVER_DEFAULT = "a1841308-3541-4fab-bc81-f71556f20b4a";
     public static final String HIGH_PERFORMANCE = "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c";
     private static final int TIMEOUT_SECONDS = 4;
-    // powercfg /list output is only used to detect custom OEM saver schemes;
-    // cache it so the poller doesn't spawn a process every 5s.
-    private static final long LIST_CACHE_MS = 5 * 60 * 1000L;
+    // powercfg /list output is only used to detect custom OEM saver schemes.
+    // The list changes only when a scheme is added/removed, so cache it for an
+    // hour instead of spawning powercfg 288x/day from the 5s poller.
+    private static final long LIST_CACHE_MS = 60 * 60 * 1000L;
     private volatile String listCache;
     private volatile long lastSetActiveErrMs = 0;
     private volatile long listCacheAt = 0;
+    private volatile java.util.Set<String> saverGuids = java.util.Set.of();
+    private volatile long lastListRefreshAttemptMs = 0;
+    private volatile String lastGoodPlanGuid;
+    private volatile long lastNativeFallbackMs = 0;
+    private static final long NATIVE_FALLBACK_CACHE_MS = 30_000;
+    private static final long LIST_REFRESH_THROTTLE_MS = 60_000;
 
     /** Standard GUID format; rejects anything else before handing it to powercfg. */
     private static final Pattern GUID_RE = Pattern.compile("(?i)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    /** "eco" as a word - plain substring matching made "Recommended" a saver plan. */
+    private static final Pattern ECO_WORD = Pattern.compile("\\beco\\b");
+
+    static boolean isSaverName(String lowerLine) {
+        return lowerLine.contains("saver") || ECO_WORD.matcher(lowerLine).find();
+    }
 
     public void setActivePlan(String guid) throws Exception {
         if (guid == null || guid.isBlank()) return;
@@ -47,7 +61,10 @@ public class PowerPlanService {
             if (exit != 0) {
                 System.err.println("powercfg /setactive " + guid + " exit code " + exit);
             }
-            String now = getActivePlanGuid();
+            // Fresh read: the 30 s fallback cache could return the PRE-change GUID
+            // and report a successful activation as failed (losing ownership).
+            String now = readActivePlanGuidNative();
+            if (now == null) now = getActivePlanGuidViaPowercfg();
             return guid.equalsIgnoreCase(now);
         } catch (Exception e) {
             return false;
@@ -58,7 +75,8 @@ public class PowerPlanService {
      * Active plan GUID. Primary path is PowerGetActiveScheme via JNA (no process
      * spawn); powercfg /getactivescheme is only a fallback.
      */
-    public String getActivePlanGuid() {
+    /** Native read only (no cache, no powercfg); null when the JNA call is unavailable. */
+    private String readActivePlanGuidNative() {
         try {
             PointerByReference ref = new PointerByReference();
             int rc = PowrProfExt.INSTANCE.PowerGetActiveScheme(null, ref);
@@ -69,16 +87,32 @@ public class PowerPlanService {
                     int d2 = p.getShort(4) & 0xFFFF;
                     int d3 = p.getShort(6) & 0xFFFF;
                     byte[] d4 = p.getByteArray(8, 8);
-                    return String.format("%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+                    String guid = String.format("%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
                             d1, d2, d3, d4[0], d4[1], d4[2], d4[3], d4[4], d4[5], d4[6], d4[7]);
+                    lastGoodPlanGuid = guid;
+                    return guid;
                 } finally {
                     try { Kernel32Ext.INSTANCE.LocalFree(p); } catch (Exception ignored) {}
                 }
             }
         } catch (Throwable ignored) {
-            // JNA unavailable or API blocked - fall through to powercfg
+            // JNA unavailable or API blocked - caller falls back to powercfg
         }
-        return getActivePlanGuidViaPowercfg();
+        return null;
+    }
+
+    public String getActivePlanGuid() {
+        String nativeGuid = readActivePlanGuidNative();
+        if (nativeGuid != null) return nativeGuid;
+        long now = System.currentTimeMillis();
+        String lastGood = lastGoodPlanGuid;
+        // Bound the degraded path: a broken JNA binding must not spawn powercfg
+        // every 5s poll forever (17k spawns/day). Reuse the last known GUID for 30s.
+        if (lastGood != null && now - lastNativeFallbackMs < NATIVE_FALLBACK_CACHE_MS) return lastGood;
+        String viaPowercfg = getActivePlanGuidViaPowercfg();
+        lastNativeFallbackMs = now;
+        if (viaPowercfg != null) lastGoodPlanGuid = viaPowercfg;
+        return viaPowercfg;
     }
 
     private String getActivePlanGuidViaPowercfg() {
@@ -96,29 +130,59 @@ public class PowerPlanService {
     public boolean isPowerSaverGuid(String guid) {
         if (guid == null) return false;
         if (POWER_SAVER_DEFAULT.equalsIgnoreCase(guid)) return true;
+        String needle = guid.toLowerCase(java.util.Locale.ROOT);
+        if (saverGuids.contains(needle)) return true;
         try {
             String list = getListOutputCached();
-            if (list != null) {
-                for (String line : list.split("\n")) {
-                    if (line.toLowerCase(java.util.Locale.ROOT).contains(guid.toLowerCase(java.util.Locale.ROOT))
-                            && (line.toLowerCase(java.util.Locale.ROOT).contains("saver") || line.toLowerCase(java.util.Locale.ROOT).contains("eco"))) {
-                        return true;
-                    }
-                }
+            if (saverGuids.contains(needle)) return true;
+            // Active GUID absent from the cached list: a scheme was created or
+            // activated after the cache filled. Refresh once (throttled), not hourly-stale.
+            if (list != null && !list.toLowerCase(java.util.Locale.ROOT).contains(needle)) {
+                refreshListOnceThrottled();
             }
         } catch (Exception ignored) {}
-        return false;
+        return saverGuids.contains(needle);
     }
 
-    private String getListOutputCached() {
+    private static java.util.Set<String> parseSaverGuids(String list) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        if (list == null) return out;
+        for (String line : list.split("\n")) {
+            String lower = line.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains(POWER_SAVER_DEFAULT) || isSaverName(lower)) {
+                Matcher m = GUID_RE.matcher(line);
+                if (m.find()) out.add(m.group().toLowerCase(java.util.Locale.ROOT));
+            }
+        }
+        return java.util.Set.copyOf(out);
+    }
+
+    private synchronized void refreshListOnceThrottled() {
+        long now = System.currentTimeMillis();
+        if (now - lastListRefreshAttemptMs < LIST_REFRESH_THROTTLE_MS) return;
+        lastListRefreshAttemptMs = now;
+        String out = runCapture("powercfg", "/list");
+        if (out != null) {
+            listCache = out;
+            listCacheAt = now;
+            saverGuids = parseSaverGuids(out);
+        }
+    }
+
+    private synchronized String getListOutputCached() {
         String cache = listCache;
-        if ((System.currentTimeMillis() - listCacheAt) < LIST_CACHE_MS) {
+        if (cache != null && (System.currentTimeMillis() - listCacheAt) < LIST_CACHE_MS) {
             return cache;
         }
         String out = runCapture("powercfg", "/list");
-        listCache = out;
-        listCacheAt = System.currentTimeMillis();
-        return out;
+        // Never cache a failed capture: one transient failure used to disable
+        // custom-saver detection for the whole TTL.
+        if (out != null) {
+            listCache = out;
+            listCacheAt = System.currentTimeMillis();
+            saverGuids = parseSaverGuids(out);
+        }
+        return out != null ? out : cache;
     }
 
     public String ensureAndActivatePowerSaver() throws Exception {
@@ -142,7 +206,7 @@ public class PowerPlanService {
                 String lower = line.toLowerCase(java.util.Locale.ROOT);
                 // Locale-independent: a line naming the built-in saver GUID counts regardless of localized name.
                 boolean guidMatch = lower.contains(POWER_SAVER_DEFAULT);
-                if (guidMatch || lower.contains("saver") || lower.contains("eco")) {
+                if (guidMatch || isSaverName(lower)) {
                     Matcher m = GUID_RE.matcher(line);
                     if (m.find()) return m.group();
                 }
@@ -154,7 +218,7 @@ public class PowerPlanService {
     private int run(String... cmd) {
         Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
+            ProcessBuilder pb = SystemCommands.builder(cmd);
             pb.redirectErrorStream(true);
             p = pb.start();
             drainTo(p, null);
@@ -173,7 +237,7 @@ public class PowerPlanService {
     private String runCapture(String... cmd) {
         Process p = null;
         try {
-            ProcessBuilder pb = new ProcessBuilder(cmd);
+            ProcessBuilder pb = SystemCommands.builder(cmd);
             pb.redirectErrorStream(true);
             p = pb.start();
             StringBuilder sb = new StringBuilder();

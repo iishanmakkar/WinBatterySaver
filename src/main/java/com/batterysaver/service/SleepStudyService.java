@@ -1,5 +1,7 @@
 package com.batterysaver.service;
 
+import com.batterysaver.util.SystemCommands;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStreamReader;
@@ -33,7 +35,7 @@ public final class SleepStudyService {
         Files.deleteIfExists(generated);
         try {
             List<String> args = command(generated, days);
-            Process p = new ProcessBuilder(args).redirectErrorStream(true).start();
+            Process p = SystemCommands.builder(args).redirectErrorStream(true).start();
             StringBuilder text = new StringBuilder();
             Thread reader = new Thread(() -> {
                 try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream()))) {

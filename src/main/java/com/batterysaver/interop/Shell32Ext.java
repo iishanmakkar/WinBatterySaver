@@ -19,10 +19,12 @@ public interface Shell32Ext extends StdCallLibrary {
      * ShellExecuteW. With lpOperation="runas" this triggers the UAC consent flow
      * and launches the elevated copy; it returns only after the dialog is resolved.
      *
-     * @return HINSTANCE as long - a value {@code > 32} means success;
-     *         small values are error codes (5 = UAC declined, 2 = file not found)
+     * @return HINSTANCE (pointer-sized) - a value {@code > 32} means success;
+     *         small values are error codes (5 = UAC declined, 2 = file not found).
+     *         Declared as HINSTANCE, not Java long: long is 64-bit in JNA even on
+     *         a 32-bit JVM, where the upper half of the return value is garbage.
      */
-    long ShellExecute(HWND hwnd, String lpOperation, String lpFile, String lpParameters, String lpDirectory, int nShowCmd);
+    com.sun.jna.platform.win32.WinDef.HINSTANCE ShellExecute(HWND hwnd, String lpOperation, String lpFile, String lpParameters, String lpDirectory, int nShowCmd);
 
     /**
      * shell32!SHQueryUserNotificationState (documented, read-only). Returns

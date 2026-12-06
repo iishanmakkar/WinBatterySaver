@@ -1,7 +1,7 @@
 # Gaming-laptop safety & kernel safety
 
-Windows Battery Saver (WBS) is built to save battery **without ever damaging
-Windows, a game, an app, or anything else.** It uses **only documented
+Pacekiln (formerly Windows Battery Saver, WBS) is built to save battery
+**without ever damaging Windows, a game, an app, or anything else.** It uses **only documented
 user-mode APIs** and a deliberately conservative, deterministic policy. It does
 **not** ship a kernel driver, does **not** patch memory, does **not** terminate
 processes, does **not** change thread priorities, and does **not** trim RAM.
@@ -23,8 +23,7 @@ Optionally, WBS can also (all restorable, user-initiated/opt-in):
 
 ## Gaming-laptop guarantees
 
-Pacekiln is designed for gaming laptops (including hybrid-GPU / Optimus and anti-cheat environments).
-fullscreen exclusive and borderless games):
+Pacekiln is designed for gaming laptops (including hybrid-GPU / Optimus and anti-cheat environments), including fullscreen exclusive and borderless games:
 
 1. **Fullscreen game / presentation / busy = "do not disturb".** Using
    `SHQueryUserNotificationState` + a fullscreen-window check, when a
@@ -57,17 +56,19 @@ fullscreen exclusive and borderless games):
   `GetProcessInformation` and restored verbatim; otherwise
   `ControlMask=0,StateMask=0` ("let Windows manage"). Power scheme + brightness
   are snapshotted once and restored once; WBS only restores what *it* changed
-  and won't clobber a change you made. On app exit, WBS restores OS state;
-  EcoQoS never persists past WBS.
+  and won't clobber a change you made. On a normal exit Pacekiln restores OS
+  state. EcoQoS is a per-target-process setting: if Pacekiln is force-killed,
+  or Windows denies a restore, the hint can remain until that process exits or
+  Windows resets it.
 - **Least privilege.** `OpenProcess(PROCESS_SET_INFORMATION |
   PROCESS_QUERY_LIMITED_INFORMATION)`, `bInheritHandle=false`, always
   `CloseHandle`. Admin elevation is **optional** (only to let Windows permit
   EcoQoS on elevated apps; session-0 protected services remain excluded) and
   uses UAC `ShellExecuteW("runas", <self>)` — never a driver.
 - **Fail-safe.** Any uncertainty, error, timeout, or access-denied = **do
-  nothing**. A scan can never leave anything throttled after `stop()`; `stop()`
-  restores everything; restoration is best-effort on hard kill (nothing is
-  persisted in Windows anyway).
+  nothing**. `stop()` restores everything it can; restoration is best-effort
+  (a process that can no longer be opened may stay throttled until it exits or
+  Windows resets it, and a hard kill bypasses restoration entirely).
 
 ## Deterministic, testable policy
 
@@ -81,12 +82,12 @@ active.** Unit-tested (`SafetyPolicyTest`).
 ## What "best battery saver" means here (honest)
 
 WBS applies Windows-native, documented power features safely; it does **not**
-promise a fixed "saves X%." Real savings depend on your hardware (Windows 11
-22H2+ + EcoQoS-capable silicon), your apps, and brightness. WBS keeps **its own
-overhead tiny** (no work while hidden; paused process sampling; no periodic
-battery reports; no self-listing; no RAM trimming; no always-on telemetry; no
-network unless you click "Check for updates"). **Battery-health gains come from
-not over-charging (e.g. 80% limit reminder) + not frying the cell.** For real
+promise a fixed "saves X%." Real savings depend on your hardware and Windows version (EcoQoS is an advisory
+scheduling hint whose effect varies by silicon and tuning), your apps, and brightness. Pacekiln keeps **its own
+overhead low** (a 5 s power-status poll, a 30 s history append, process sampling
+paused while hidden, no periodic battery reports, no always-on telemetry, no
+network unless you click "Check for updates"). **The charge-limit reminder is
+advisory; Pacekiln measures no battery-health gain.** For real
 measurement, compare discharge rate; WBS doesn't fabricate numbers.
 
 ## Windows version support

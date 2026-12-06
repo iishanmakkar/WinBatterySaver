@@ -21,9 +21,8 @@ import java.util.concurrent.*;
 public class ProcessUsageService {
     private static final ProcessCpuSampler sampler = new ProcessCpuSampler();
 
-    /** PIDs/names never surfaced (our own + kernel idle/system). */
+    /** Our own PID (exact self exclusion; never name-based - see isSelfOrKernel). */
     private static final long SELF_PID = ProcessHandle.current().pid();
-    private static final String SELF_EXE = selfExe();
 
     public static Map<String, Double> getTopCpuProcesses(int max) {
         return sampler.getTopAveraged(max);
@@ -32,7 +31,8 @@ public class ProcessUsageService {
     public static void startSampling() { sampler.start(); }
     public static void stopSampling() { sampler.stop(); }
 
-    /** Pause scanning without discarding state (used when the window is hidden). */
+    /** Pause scanning and DISCARD current samples (used when the window is hidden,
+     *  so a long hidden gap cannot produce a misleading averaged CPU reading). */
     public static void setSamplingPaused(boolean paused) { sampler.setPaused(paused); }
     public static boolean isSampling() { return sampler.isRunning(); }
 
@@ -40,21 +40,17 @@ public class ProcessUsageService {
         return "Estimated impact - Windows does not expose per-app battery draw.";
     }
 
-    private static String selfExe() {
-        try { return ExeName.extract(ProcessHandle.current().info().command().orElse("")); }
-        catch (Throwable t) { return ""; }
-    }
-
     /** True for our own process or kernel idle/system entries - never shown. */
     private static boolean isSelfOrKernel(long pid, String name) {
         if (pid == SELF_PID) return true;
         if (pid == 0 || pid == 4) return true;
-        String n = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        // strip path if present
-        n = ExeName.extract(n);
-        if (n.isEmpty()) n = name == null ? "" : name.toLowerCase(Locale.ROOT);
-        if (!SELF_EXE.isEmpty() && n.equals(SELF_EXE)) return true;
-        return n.equals("system idle process") || n.equals("system") || n.equals("idle");
+        String raw = name == null ? "" : name.toLowerCase(Locale.ROOT).trim();
+        if (raw.equals("system idle process") || raw.equals("system") || raw.equals("idle")
+                || raw.equals("memory compression") || raw.equals("registry")) return true;
+        // NOTE: no name-based self exclusion. In dev/JAR runs SELF_EXE is
+        // java.exe, which would hide every unrelated Java process. PID is exact.
+        String n = ExeName.extract(raw);
+        return !n.isEmpty() && (n.equals("system") || n.equals("idle"));
     }
 
     static class ProcessCpuSampler {
@@ -74,6 +70,8 @@ public class ProcessUsageService {
         private volatile boolean running = false;
         private volatile boolean paused = false;
         private long previousSampleNanos;
+        private List<Map.Entry<String, Double>> cachedRanking;
+        private long cachedRankingAtMs;
 
         synchronized void start() {
             if (running) return;
@@ -100,6 +98,9 @@ public class ProcessUsageService {
             ring.clear();
             prevCpu.clear();
             names.clear();
+            // The memoized ranking would otherwise keep serving pre-pause samples for up to 10 s.
+            cachedRanking = null;
+            cachedRankingAtMs = 0;
         }
 
         private synchronized void snapshot() {
@@ -118,10 +119,15 @@ public class ProcessUsageService {
                     if (cpuOpt.isEmpty()) continue;
                     Duration cur = cpuOpt.get();
                     Duration prev = prevCpu.put(pid, cur);
-                    String name = info.command().orElse("pid:" + pid);
-                    int slash = Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/'));
-                    if (slash >= 0) name = name.substring(slash + 1);
-                    names.put(pid, name);
+                    // Cache the display name per PID (command() is the expensive call);
+                    // PID-reuse can only mislabel the display, never the CPU math.
+                    String name = names.get(pid);
+                    if (name == null) {
+                        name = info.command().orElse("pid:" + pid);
+                        int slash = Math.max(name.lastIndexOf('\\'), name.lastIndexOf('/'));
+                        if (slash >= 0) name = name.substring(slash + 1);
+                        names.put(pid, name);
+                    }
                     if (prev == null || intervalMs <= 0) continue;
                     long deltaMs = cur.toMillis() - prev.toMillis();
                     if (deltaMs < 0) deltaMs = 0;
@@ -137,12 +143,32 @@ public class ProcessUsageService {
                 ring.keySet().retainAll(alive);
                 prevCpu.keySet().retainAll(alive);
                 names.keySet().retainAll(alive);
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                // Throwable: an Error must not permanently cancel the fixed-delay sampler.
                 System.err.println("ProcessCpuSampler snapshot failed: " + e.getMessage());
             }
         }
 
         Map<String, Double> getTopAveraged(int max) {
+            // Memoize the full ranking for 10s: the VM poll and the Status-tab
+            // drainer both read it, and source samples only arrive every 15s.
+            long now = System.currentTimeMillis();
+            List<Map.Entry<String, Double>> ranked;
+            synchronized (this) {
+                if (cachedRanking != null && now - cachedRankingAtMs < 10_000) {
+                    ranked = cachedRanking;
+                } else {
+                    ranked = computeRanking();
+                    cachedRanking = ranked;
+                    cachedRankingAtMs = now;
+                }
+            }
+            return ranked.stream()
+                    .limit(max)
+                    .collect(LinkedHashMap::new, (m, e) -> m.put(e.getKey(), Math.round(e.getValue() * 10.0) / 10.0), LinkedHashMap::putAll);
+        }
+
+        private List<Map.Entry<String, Double>> computeRanking() {
             Map<Long, Double> averaged = new HashMap<>();
             for (Map.Entry<Long, Deque<Double>> e : ring.entrySet()) {
                 Deque<Double> dq = e.getValue();
@@ -160,8 +186,7 @@ public class ProcessUsageService {
             }
             return byName.entrySet().stream()
                     .sorted(Map.Entry.<String, Double>comparingByValue().reversed())
-                    .limit(max)
-                    .collect(LinkedHashMap::new, (m, e) -> m.put(e.getKey(), Math.round(e.getValue() * 10.0) / 10.0), LinkedHashMap::putAll);
+                    .toList();
         }
     }
 }

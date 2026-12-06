@@ -31,6 +31,15 @@ public class StartupService {
     private static final String LEGACY_VALUE = "BatterySaver";
 
     public void enable(String exePath) {
+        enableInternal(exePath, true);
+    }
+
+    /**
+     * @param clearApproval true only for an explicit user enable. Automatic
+     *                      self-heal passes false so a Task Manager disable
+     *                      preference is never silently overridden.
+     */
+    private void enableInternal(String exePath, boolean clearApproval) {
         if (exePath == null || exePath.isBlank()) {
             throw new IllegalArgumentException("exePath must not be blank");
         }
@@ -39,31 +48,67 @@ public class StartupService {
         // Quote path and add --minimized so Main starts to tray without flashing window
         String cmd = "\"" + exePath + "\" --minimized";
         Advapi32Util.registrySetStringValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE, cmd);
-        // Clean up any legacy entry from older versions
+        if (clearApproval) {
+            // Explicit enable: clear Task Manager's disabled flag. Without this the
+            // checkbox could say ON while Windows silently skips the launch forever.
+            removeApprovalFlag(VALUE);
+        }
+        // Clean up a legacy entry only when it actually points at this app.
         try {
-            if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE)) {
+            if (legacyPointsAtUs()) {
                 Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE);
+                removeApprovalFlag(LEGACY_VALUE);
             }
         } catch (Exception ignored) {}
     }
 
+    private String legacyCommand() {
+        try {
+            if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE)) {
+                return Advapi32Util.registryGetStringValue(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE);
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    /** True only when the generic legacy value points at a known Pacekiln executable. */
+    private boolean legacyPointsAtUs() {
+        String exe = extractExePath(legacyCommand());
+        if (exe == null || exe.isBlank()) return false;
+        String base = exe.substring(Math.max(exe.lastIndexOf('\\'), exe.lastIndexOf('/')) + 1)
+                .toLowerCase(java.util.Locale.ROOT);
+        return base.equals("pacekiln.exe") || base.equals("windowsbatterysaver.exe")
+                || base.equals("batterysaver.exe") || base.equals("wbs.exe");
+    }
+
     public void disable() {
-        for (String value : new String[]{VALUE, LEGACY_VALUE}) {
-            removeApprovalFlag(value);
+        // Our own entry: always remove.
+        removeApprovalFlag(VALUE);
+        try {
+            if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, VALUE)) {
+                Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, VALUE);
+            }
+        } catch (Exception e) {
+            System.err.println("StartupService.disable failed: " + e.getMessage());
+        }
+        // Legacy generic name: touch it (value or approval flag) only if it is ours.
+        if (legacyPointsAtUs()) {
+            removeApprovalFlag(LEGACY_VALUE);
             try {
-                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, value)) {
-                    Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, value);
-                }
+                Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE);
             } catch (Exception e) {
-                System.err.println("StartupService.disable failed: " + e.getMessage());
+                System.err.println("StartupService.disable legacy failed: " + e.getMessage());
             }
         }
     }
 
     public boolean isEnabled() {
         try {
+            // The legacy value only counts when it points at US: a foreign
+            // "BatterySaver" entry must not make the checkbox show ON.
             return Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, VALUE)
-                    || Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE);
+                    || (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, KEY, LEGACY_VALUE)
+                        && legacyPointsAtUs());
         } catch (Exception e) {
             return false;
         }
@@ -88,7 +133,16 @@ public class StartupService {
         String cmd = getRegisteredCommand();
         if (cmd == null || cmd.isBlank()) return false;
         String exe = extractExePath(cmd);
-        return exe == null || !Files.isRegularFile(Path.of(exe));
+        return exe == null || !isRegularFileQuietly(exe);
+    }
+
+    /** Registry values are user-writable: a malformed path must read as stale, not crash the UI. */
+    private static boolean isRegularFileQuietly(String exe) {
+        try {
+            return Files.isRegularFile(Path.of(exe));
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /**
@@ -134,6 +188,7 @@ public class StartupService {
      * or the text before " --minimized" for unquoted legacy entries.
      */
     static String extractExePath(String cmd) {
+        if (cmd == null) return null;
         String c = cmd.trim();
         if (c.startsWith("\"")) {
             int end = c.indexOf('"', 1);
@@ -171,16 +226,17 @@ public class StartupService {
                 String registeredExe = cmd != null ? extractExePath(cmd) : null;
                 boolean pointsAtUs = registeredExe != null
                         && registeredExe.equalsIgnoreCase(exePath)
-                        && Files.isRegularFile(Path.of(registeredExe));
+                        && isRegularFileQuietly(registeredExe);
                 if (!pointsAtUs) {
-                    enable(exePath);
+                    // Self-heal repair must preserve a Task Manager disable.
+                    enableInternal(exePath, false);
                     result = cmd == null ? "enabled (first run)" : "repaired (path changed)";
                 } else {
                     result = "enabled";
                 }
                 if (isDisabledByTaskManager()) result += " (disabled in Task Manager)";
-                // Legacy flag entries only confuse Task Manager's list - clean them
-                if (hasLegacyApprovalEntry()) {
+                // Clean a legacy approval flag only when that entry is ours.
+                if (hasLegacyApprovalEntry() && legacyPointsAtUs()) {
                     removeApprovalFlag(LEGACY_VALUE);
                 }
             }

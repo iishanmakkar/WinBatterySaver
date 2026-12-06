@@ -12,8 +12,8 @@
  * no anti-cheat is provoked. We only ever SET execution-speed throttling on
  * background, safe, non-system processes and RESTORE exactly what we changed.
  *
- * Full benefit needs Intel 10th-gen+ / AMD Ryzen 5000+ / Qualcomm + Windows 11
- * 22H2+; older hardware sees reduced effect. Nothing here can damage Windows.
+ * The effect varies by hardware and Windows version (EcoQoS is an advisory
+ * scheduling hint; Windows decides how to honor it). Nothing here can damage Windows.
  *
  * Gaming-safe: when a fullscreen game / exclusive D3D app / presentation / busy
  * session is active (GamingGuard), NOTHING is throttled and everything we
@@ -34,7 +34,6 @@ import com.batterysaver.interop.PowerThrottlingState;
 import com.batterysaver.interop.User32Ext;
 import com.batterysaver.util.ExeName;
 import com.batterysaver.util.GamingGuard;
-import com.batterysaver.util.ProcessTree;
 import com.batterysaver.util.VisibleWindows;
 import com.sun.jna.platform.win32.WinBase;
 import com.sun.jna.platform.win32.WinDef;
@@ -64,11 +63,26 @@ public class EcoQosThrottleService {
     /** Prior power-throttling state snapshot per PID, captured before we change it;
      *  restored verbatim on un-throttle (else reset ControlMask=0). */
     private final Map<Long, PowerThrottlingState> priorStates = new ConcurrentHashMap<>();
+    private final Map<Long, PowerThrottlingState> appliedStates = new ConcurrentHashMap<>();
     private final Map<Long, java.time.Instant> throttledStartTimes = new ConcurrentHashMap<>();
+    // Per-scan cost was dominated by re-reading command()/sessionId for ~300
+    // processes every 5s. Cache them keyed by PID + process start instant so a
+    // reused PID can never inherit the previous process's identity.
+    private static final long PROC_CACHE_TTL_MS = 60_000;
+    private record CachedProc(String exe, int session, long at, java.time.Instant start) {}
+    private final Map<Long, CachedProc> procCache = new ConcurrentHashMap<>();
+    private long treePid = -1;
+    private java.time.Instant treeStart;
+    private Set<Long> treePids = Set.of();
+    private long treeAt;
+    private List<ProcessHandle> lastProcesses = List.of();
+    private long lastProcessesAt;
     private ScheduledExecutorService scheduler;
     private volatile boolean enabled = false;
     /** One-time diagnostic: every throttle attempt failed (EDR/permissions/OS). */
     private volatile boolean warnedAllThrottlesFailing = false;
+    /** One-time diagnostic: foreground process/window state unreadable. */
+    private volatile boolean foregroundUnknownWarned = false;
 
     // Own identity, captured once (self-protection).
     private final long selfPid = ProcessHandle.current().pid();
@@ -112,13 +126,24 @@ public class EcoQosThrottleService {
             t.setDaemon(true);
             return t;
         });
-        scheduler.scheduleAtFixedRate(this::scanAndApply, 0, SCAN_SECONDS, TimeUnit.SECONDS);
+        scheduler.scheduleWithFixedDelay(this::scanAndApply, 0, SCAN_SECONDS, TimeUnit.SECONDS);
     }
 
     public synchronized void stop() {
         enabled = false;
         if (scheduler != null) { scheduler.shutdownNow(); scheduler = null; }
-        restoreAll(); // restore everything we changed; never touch others
+        // Restore with bounded retries: after stop() there is no scan left to
+        // retry, and the throttling setting outlives our process.
+        for (int attempt = 0; attempt < 3 && !currentlyThrottledPids.isEmpty(); attempt++) {
+            if (attempt > 0) {
+                try { Thread.sleep(100); } catch (InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            restoreAll(); // restore everything we changed; never touch others
+        }
+        if (!currentlyThrottledPids.isEmpty()) {
+            System.err.println("EcoQoS: could not restore " + currentlyThrottledPids.size()
+                    + " process(es) after 3 attempts: " + currentlyThrottledPids);
+        }
     }
 
     private synchronized void scanAndApply() {
@@ -132,9 +157,23 @@ public class EcoQosThrottleService {
             }
 
             long foregroundPid = getForegroundProcessId();
-            String foregroundExe = foregroundExeName(foregroundPid);
+            CachedProc foregroundInfo = foregroundPid > 0
+                    ? cachedProc(foregroundPid)
+                    : new CachedProc("", -1, 0, null);
+            String foregroundExe = foregroundInfo.exe();
+            // Unknown foreground PID or unreadable foreground exe (lock screen,
+            // elevated app, LogonUI): cannot prove a candidate is not the
+            // foreground app/sibling, so add nothing new this scan but hold
+            // existing throttles unless independently exempt.
+            boolean foregroundUnknown = foregroundPid <= 0 || foregroundExe.isBlank();
+            if (foregroundUnknown && !foregroundUnknownWarned) {
+                foregroundUnknownWarned = true;
+                System.err.println("EcoQoS: foreground process unreadable (lock screen, elevated app?) - holding existing throttles, skipping new ones this scan.");
+            } else if (!foregroundUnknown) {
+                foregroundUnknownWarned = false; // recovered - allow the warning again later
+            }
             Set<Long> visiblePids = VisibleWindows.visibleWindowPids();
-            if (visiblePids == null || foregroundPid <= 0 || foregroundExe.isEmpty()) {
+            if (visiblePids == null) {
                 restoreAll();
                 return;
             }
@@ -143,37 +182,37 @@ public class EcoQosThrottleService {
             int throttleAttempts = 0;
             int throttleSuccesses = 0;
 
-            List<ProcessHandle> processes;
-            try {
-                processes = ProcessHandle.allProcesses().toList();
-            } catch (Throwable t) {
-                return; // can't enumerate safely -> change nothing this scan
-            }
+            List<ProcessHandle> processes = processSnapshot();
+            if (processes == null) return; // can't enumerate safely -> change nothing
 
-            Set<Long> foregroundTree = new HashSet<>();
-            var foreground = ProcessHandle.of(foregroundPid);
-            if (foreground.isEmpty()) { restoreAll(); return; }
-            try (var descendants = foreground.get().descendants()) {
-                descendants.forEach(child -> foregroundTree.add(child.pid()));
-            } catch (RuntimeException ex) { restoreAll(); return; }
+            Set<Long> foregroundTree = foregroundPid <= 0
+                    ? Set.of()
+                    : foregroundTreeFor(foregroundPid, foregroundInfo.start());
+            if (foregroundTree == null) { restoreAll(); return; }
+
+            // Hoisted: identical for every process in the scan (was allocated 321x)
+            SafetyPolicy.Context ctx = new SafetyPolicy.Context(
+                    selfPid, selfExe, foregroundPid, foregroundExe, gaming, userExclusions, selfSession);
+            Set<Long> seenPids = new HashSet<>();
+
             for (ProcessHandle p : processes) {
                 if (!enabled) break;
                 long pid = p.pid();
+                seenPids.add(pid);
                 try {
-                    String exeName = processExeName(p); // "" when unknown
+                    CachedProc cp = cachedProc(pid);
+                    String exeName = cp.exe(); // "" when unknown
                     boolean nameKnown = !exeName.isEmpty();
 
                     boolean inForegroundTree = foregroundTree.contains(pid);
                     boolean hasVisibleWindow = visiblePids.contains(pid);
                     boolean protectedName = !nameKnown; // unknown handled in policy; also guard here
-                    int sessionId = processSessionId(pid);
+                    int sessionId = cp.session();
                     boolean sessionKnown = sessionId >= 0;
 
                     SafetyPolicy.ProcessFacts facts = new SafetyPolicy.ProcessFacts(
                             pid, exeName, sessionId, sessionKnown, inForegroundTree,
                             hasVisibleWindow, protectedName);
-                    SafetyPolicy.Context ctx = new SafetyPolicy.Context(
-                            selfPid, selfExe, foregroundPid, foregroundExe, gaming, userExclusions);
 
                     // Only throttle processes in OUR interactive session (never session-0
                     // services or another user's session).
@@ -186,13 +225,12 @@ public class EcoQosThrottleService {
 
                     // Unknown-process protection: never throttle what we can't identify.
                     if (!nameKnown) shouldThrottle = false;
-                    // Never throttle processes we can't safely open later; OpenProcess will tell us.
 
                     boolean currentlyThrottled = currentlyThrottledPids.contains(pid);
-                    if (shouldThrottle && !currentlyThrottled) {
+                    if (shouldThrottle && !currentlyThrottled && !foregroundUnknown) {
                         if (!enabled) break; // a stop() raced us; don't ADD after stop
                         throttleAttempts++;
-                        if (setThrottle(pid, true)) {
+                        if (setThrottle(pid, true, cp.start())) {
                             currentlyThrottledPids.add(pid);
                             throttleSuccesses++;
                         }
@@ -207,6 +245,9 @@ public class EcoQosThrottleService {
             }
 
             // Diagnostics: distinguish "nothing to throttle" from "every call blocked".
+            // Re-arm the one-time warning after any success, so a later genuine
+            // all-fail episode is not silent.
+            if (throttleSuccesses > 0) warnedAllThrottlesFailing = false;
             if (throttleAttempts >= 10 && throttleSuccesses == 0 && !warnedAllThrottlesFailing) {
                 warnedAllThrottlesFailing = true;
                 System.err.println("EcoQoS: all " + throttleAttempts + " throttle attempts failed this scan - "
@@ -217,7 +258,9 @@ public class EcoQosThrottleService {
             // Prune dead pids (PID-reuse safety).
             currentlyThrottledPids.removeIf(pid -> !ProcessHandle.of(pid).isPresent());
             priorStates.keySet().removeIf(pid -> !ProcessHandle.of(pid).isPresent());
+            appliedStates.keySet().removeIf(pid -> !ProcessHandle.of(pid).isPresent());
             throttledStartTimes.keySet().retainAll(currentlyThrottledPids);
+            procCache.keySet().retainAll(seenPids); // free: only PIDs seen this scan stay cached
 
             // Lost the race with stop(): restore anything added after the clear.
             if (!enabled) restoreAll();
@@ -232,16 +275,23 @@ public class EcoQosThrottleService {
         for (Long pid : new ArrayList<>(currentlyThrottledPids)) {
             if (setThrottle(pid, false)) currentlyThrottledPids.remove(pid);
         }
-        // Failed restores remain tracked and are retried on the next scan/stop.
+        // Failed restores remain tracked: the next scan retries them, and stop()
+        // does a final bounded retry loop.
         priorStates.keySet().removeIf(pid -> !currentlyThrottledPids.contains(pid));
+        appliedStates.keySet().removeIf(pid -> !currentlyThrottledPids.contains(pid));
         throttledStartTimes.keySet().removeIf(pid -> !currentlyThrottledPids.contains(pid));
     }
 
     /** Apply/remove execution-speed throttling. Always opens+closes a fresh handle.
-     *  On throttle-on we snapshot the prior state; on throttle-off we restore it
-     *  verbatim, falling back to ControlMask=0 (system-managed). Never touches
-     *  anything but execution-speed throttling, and only on processes we set. */
+     *  On throttle-on we snapshot the prior state; on throttle-off we merge -
+     *  reverting only bits still equal to what we applied, preserving any
+     *  intervening user/system change to those bits. Never touches anything
+     *  but execution-speed throttling, and only on processes we set. */
     private boolean setThrottle(long pid, boolean on) {
+        return setThrottle(pid, on, throttledStartTimes.get(pid));
+    }
+
+    private boolean setThrottle(long pid, boolean on, java.time.Instant expectedStart) {
         if (pid <= 4) return false; // never touch idle/System
         Kernel32Ext kernel32 = Kernel32Ext.INSTANCE;
         WinNT.HANDLE h = null;
@@ -252,6 +302,9 @@ public class EcoQosThrottleService {
             if (on) {
                 java.time.Instant start = ProcessHandle.of(pid).flatMap(ph -> ph.info().startInstant()).orElse(null);
                 if (start == null) return false;
+                // Identity revalidation: never throttle a PID successor that
+                // reused the PID after the policy decision was cached.
+                if (expectedStart != null && !expectedStart.equals(start)) return false;
                 // Snapshot prior state (so restore can't clobber user/system settings).
                 PowerThrottlingState prior = new PowerThrottlingState();
                 if (!kernel32.GetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, prior, prior.size())) return false;
@@ -261,6 +314,7 @@ public class EcoQosThrottleService {
                 if (kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, timer, timer.size())) {
                     throttledStartTimes.put(pid, start);
                     priorStates.put(pid, prior.copy());
+                    appliedStates.put(pid, timer.copy());
                     return true;
                 }
                 PowerThrottlingState onState = PowerThrottlingState.throttleOn();
@@ -268,6 +322,7 @@ public class EcoQosThrottleService {
                 if (ok) {
                     throttledStartTimes.put(pid, start);
                     priorStates.put(pid, prior.copy());
+                    appliedStates.put(pid, onState.copy());
                 }
                 return ok;
             } else {
@@ -276,13 +331,24 @@ public class EcoQosThrottleService {
                 if (current == null || expected == null) return false;
                 if (!expected.equals(current)) {
                     priorStates.remove(pid);
+                    appliedStates.remove(pid);
                     throttledStartTimes.remove(pid);
                     return true; // old process exited; never touch the PID successor
                 }
-                PowerThrottlingState restore = priorStates.get(pid);
-                if (restore == null) restore = PowerThrottlingState.reset(); // ControlMask=0: system-managed
+                PowerThrottlingState prior = priorStates.get(pid);
+                if (prior == null) prior = PowerThrottlingState.reset(); // ControlMask=0: system-managed
+                PowerThrottlingState applied = appliedStates.get(pid);
+                PowerThrottlingState restore;
+                if (applied == null) {
+                    restore = prior.copy();
+                } else {
+                    // Re-read: revert only bits still equal to what we applied.
+                    PowerThrottlingState now = new PowerThrottlingState();
+                    if (!kernel32.GetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, now, now.size())) return false;
+                    restore = mergeRestore(now, applied, prior);
+                }
                 boolean ok = kernel32.SetProcessInformation(h, Kernel32Ext.ProcessPowerThrottling, restore, restore.size());
-                if (ok) { priorStates.remove(pid); throttledStartTimes.remove(pid); }
+                if (ok) { priorStates.remove(pid); appliedStates.remove(pid); throttledStartTimes.remove(pid); }
                 return ok;
             }
         } catch (Throwable t) {
@@ -292,6 +358,24 @@ public class EcoQosThrottleService {
                 try { kernel32.CloseHandle(h); } catch (Throwable ignored) {}
             }
         }
+    }
+
+    /**
+     * Merge a restore: for bits this service controlled, revert to the prior
+     * value only where the current value still equals what we applied;
+     * preserve intervening external changes to those bits and all other bits.
+     * Package-private for testing.
+     */
+    static PowerThrottlingState mergeRestore(PowerThrottlingState current,
+                                             PowerThrottlingState applied,
+                                             PowerThrottlingState prior) {
+        int revertControl = applied.ControlMask & ~(current.ControlMask ^ applied.ControlMask);
+        int revertState = applied.StateMask & ~(current.StateMask ^ applied.StateMask);
+        PowerThrottlingState out = new PowerThrottlingState();
+        out.Version = current.Version;
+        out.ControlMask = (current.ControlMask & ~revertControl) | (prior.ControlMask & revertControl);
+        out.StateMask = (current.StateMask & ~revertState) | (prior.StateMask & revertState);
+        return out;
     }
 
     private static int checkedPid(long pid) {
@@ -315,13 +399,66 @@ public class EcoQosThrottleService {
         return ""; // unknown
     }
 
-    private static String foregroundExeName(long foregroundPid) {
-        if (foregroundPid <= 0) return "";
+    /** Cached exe name + session id + start instant; refreshed at most every PROC_CACHE_TTL_MS. */
+    private CachedProc cachedProc(long pid) {
+        if (pid <= 0) return new CachedProc("", -1, 0, null);
+        long now = System.currentTimeMillis();
+        CachedProc c = procCache.get(pid);
+        if (c != null && now - c.at() < PROC_CACHE_TTL_MS) {
+            // Validate the cached identity: a reused PID must not inherit the
+            // previous process's exe/session for up to a minute.
+            java.time.Instant live = null;
+            try { live = ProcessHandle.of(pid).flatMap(ph -> ph.info().startInstant()).orElse(null); } catch (Throwable ignored) {}
+            if (live == null || c.start() == null || c.start().equals(live)) return c;
+        }
+        String exe = "";
+        java.time.Instant start = null;
+        var ph = ProcessHandle.of(pid);
+        if (ph.isPresent()) {
+            exe = processExeName(ph.get());
+            try { start = ph.get().info().startInstant().orElse(null); } catch (Throwable ignored) {}
+        }
+        CachedProc fresh = new CachedProc(exe, processSessionId(pid), now, start);
+        procCache.put(pid, fresh);
+        return fresh;
+    }
+
+    /** Process list refreshed every 10s; dead handles filtered out in between. */
+    private List<ProcessHandle> processSnapshot() {
+        long now = System.currentTimeMillis();
         try {
-            return ProcessHandle.of(foregroundPid)
-                    .map(EcoQosThrottleService::processExeName)
-                    .orElse("");
-        } catch (Throwable t) { return ""; }
+            if (lastProcesses.isEmpty() || now - lastProcessesAt >= 10_000) {
+                lastProcesses = ProcessHandle.allProcesses().toList();
+                lastProcessesAt = now;
+            }
+            return lastProcesses.stream().filter(ProcessHandle::isAlive).toList();
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    /**
+     * Foreground descendants cached per foreground PID + start instant for at
+     * most one scan interval, so children spawned by the foreground app are
+     * picked up on the next scan instead of being throttled for up to 30s.
+     */
+    private Set<Long> foregroundTreeFor(long pid, java.time.Instant foregroundStart) {
+        long now = System.currentTimeMillis();
+        if (foregroundStart != null && pid == treePid && foregroundStart.equals(treeStart)
+                && now - treeAt < SCAN_SECONDS * 1000L) return treePids;
+        var fg = ProcessHandle.of(pid);
+        if (fg.isEmpty()) return null;
+        Set<Long> tree = new HashSet<>();
+        try (var descendants = fg.get().descendants()) {
+            descendants.forEach(child -> tree.add(child.pid()));
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        treePid = pid;
+        treeStart = foregroundStart;
+        treePids = tree;
+        treeAt = now;
+        return tree;
     }
 
     private static int processSessionId(long pid) {

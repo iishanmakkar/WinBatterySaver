@@ -6,23 +6,31 @@ plugins {
 
 group = 'com.batterysaver'
 version = '1.0.3'
+// Immutable: changing this breaks upgrades between releases. Shared by the EXE
+// and MSI installers so one can never drift from the other.
+ext.upgradeUuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+
+// Target JDK 21 (JDK 17 LTS ends Oct 2026; JNA 5.14 triggers native-access
+// restrictions on JDK 24+). Keep this in sync with AppConstants.VERSION and README.
+def targetJavaVersion = JavaLanguageVersion.of(21)
+def javafxVersion = '21.0.6'
+def jnaVersion = '5.14.0'
+def junitVersion = '5.10.2'
 
 java {
     toolchain {
-        // 17 everywhere: code targets 17, CI (GitHub runners) has Temurin 17,
-        // jpackage bundles the matching JRE. Kept in sync with README/About text.
-        languageVersion = JavaLanguageVersion.of(17)
+        languageVersion = targetJavaVersion
     }
 }
 
 javafx {
-    version = '21.0.2'
+    version = javafxVersion
     modules = [ 'javafx.controls', 'javafx.graphics' ]
 }
 
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
-    options.release = 17
+    options.release = 21
 }
 tasks.withType(Javadoc).configureEach {
     options.encoding = 'UTF-8'
@@ -33,20 +41,24 @@ repositories {
 }
 
 dependencies {
-    implementation 'net.java.dev.jna:jna:5.14.0'
-    implementation 'net.java.dev.jna:jna-platform:5.14.0'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.10.2'
+    implementation "net.java.dev.jna:jna:${jnaVersion}"
+    implementation "net.java.dev.jna:jna-platform:${jnaVersion}"
+    testImplementation "org.junit.jupiter:junit-jupiter:${junitVersion}"
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
-
+// Native access for JNA on JDK 21+: when launched on the classpath (unnamed
+// module), the launcher needs --enable-native-access=ALL-UNNAMED. jpackage
+// passes this via --java-options; the dev run (gradle) gets it via the
+// application plugin's applicationDefaultJvmArgs below.
+application {
+    mainClass = 'com.batterysaver.Launcher'
+    applicationDefaultJvmArgs = ['--enable-native-access=ALL-UNNAMED']
+}
 
 tasks.named('test') {
     useJUnitPlatform()
-}
-
-application {
-    mainClass = 'com.batterysaver.Launcher'
+    jvmArgs '--enable-native-access=ALL-UNNAMED'
 }
 
 // ─── Fat (uber) JAR ─────────────────────────────────────────────────────────
@@ -114,10 +126,16 @@ task jpackageAppImage(type: Exec) {
         '--description', 'Pacekiln - Cross-OEM battery optimizer',
         '--app-version', version,
         '--icon',        file('packaging/WindowsBatterySaver.ico').absolutePath,
+        // Only the modules the app actually needs (jdeps on the fat jar) instead
+        // of jpackage's default of linking the entire JDK into every artifact.
+        // jdk.crypto.ec provides SunEC: without it HTTPS (the update check) fails in packaged builds.
+        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.prefs,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.unsupported',
+        '--jlink-options', '--strip-debug --no-man-pages --no-header-files --compress=2',
+        '--java-options', '--enable-native-access=ALL-UNNAMED',
         // No --win-console: this is a silent tray app; that flag builds a
         // console-subsystem launcher that pops a console window on every launch.
-        // (Also no --enable-native-access: the fat jar runs on the classpath, so
-        // that flag only printed "Unknown module: javafx.graphics" on every start.)
+        // The fat jar runs on the classpath (unnamed module), so JNA needs
+        // --enable-native-access=ALL-UNNAMED on JDK 21+.
     ]
     ignoreExitValue = false
 }
@@ -171,7 +189,7 @@ def signArtifact = { File target ->
 
 task signAppImage {
     dependsOn jpackageAppImage
-    if (!project.hasProperty('signPfx')) dependsOn makeSelfSignedCert
+    if (!project.hasProperty('signPfx')) dependsOn 'makeSelfSignedCert'
     doLast { signArtifact(file("$buildDir/jpackage-image/Pacekiln/Pacekiln.exe")) }
 }
 
@@ -198,11 +216,12 @@ task jpackageSignedInstaller(type: Exec) {
         '--copyright',       'Copyright (c) 2026 iishanmakkar - MIT License',
         '--about-url',       "https://github.com/${project.findProperty('repoSlug') ?: 'iishanmakkar/WinBatterySaver'}",
         '--license-file',    file('LICENSE').absolutePath,
+        '--icon',            file('packaging/WindowsBatterySaver.ico').absolutePath,
         '--win-dir-chooser',
         '--win-shortcut',
         '--win-menu',
         '--win-menu-group',  'Pacekiln',
-        '--win-upgrade-uuid','a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+        '--win-upgrade-uuid', upgradeUuid
     ]
     ignoreExitValue = false
 
@@ -264,11 +283,12 @@ task jpackageMsi(type: Exec) {
         '--copyright',       'Copyright (c) 2026 iishanmakkar - MIT License',
         '--about-url',       "https://github.com/${project.findProperty('repoSlug') ?: 'iishanmakkar/WinBatterySaver'}",
         '--license-file',    file('LICENSE').absolutePath,
+        '--icon',            file('packaging/WindowsBatterySaver.ico').absolutePath,
         '--win-dir-chooser',
         '--win-shortcut',
         '--win-menu',
         '--win-menu-group',  'Pacekiln',
-        '--win-upgrade-uuid','a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+        '--win-upgrade-uuid', upgradeUuid
     ]
     ignoreExitValue = false
 
@@ -300,7 +320,7 @@ task releaseBundle {
     // Build app-image -> sign -> pack installer + MSI (signed image inside) ->
     // sign everything -> zip. portableZip pulls signAppImage; signInstaller and
     // signMsi pull their packaging tasks which pull signAppImage.
-    dependsOn portableZip, signInstaller, signMsi
+    dependsOn portableZip, signInstaller, signMsi, 'checkVersion'
     doLast {
         def dist = file("$buildDir/dist")
         def installerFiles = fileTree("$buildDir/jpackage-installer").matching { include '**/*.exe' }.files
@@ -364,3 +384,16 @@ Write-Host "WBS will now start silently to system tray every time you log in."
         logger.lifecycle "Auto-start script: ${script.absolutePath}"
     }
 }
+
+// ─── Version consistency: build.gradle and AppConstants must never drift ───
+task checkVersion {
+    doLast {
+        def src = file('src/main/java/com/batterysaver/constants/AppConstants.java').text
+        def m = (src =~ /VERSION\s*=\s*"([^"]+)"/)
+        if (!m.find()) throw new GradleException('AppConstants.VERSION not found')
+        if (m.group(1) != project.version.toString()) {
+            throw new GradleException("Version mismatch: build.gradle=${project.version} AppConstants=${m.group(1)}")
+        }
+    }
+}
+check.dependsOn checkVersion
