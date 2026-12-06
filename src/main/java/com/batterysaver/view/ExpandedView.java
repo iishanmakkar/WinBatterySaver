@@ -218,17 +218,21 @@ public class ExpandedView {
         HBox top = new HBox(16);
         top.setAlignment(Pos.CENTER_LEFT);
 
-        // Large battery ring 72x72
-        StackPane ringPane = new StackPane();
+        // Battery ring, fixed 84x84 with explicit shape centers. NOT a StackPane:
+        // it re-centers non-resizable shapes by their current bounding box, so a
+        // short arc (low battery) slid onto the center and its red stroke covered
+        // the percentage label.
+        Pane ringPane = new Pane();
         ringPane.setPrefSize(84, 84); ringPane.setMinSize(84, 84); ringPane.setMaxSize(84, 84);
-        Circle track = new Circle(35); track.getStyleClass().add("battery-ring-track"); track.setFill(Color.TRANSPARENT); track.setStrokeWidth(7);
-        Arc arc = new Arc(0,0,35,35,90,0); arc.setType(ArcType.OPEN); arc.setFill(Color.TRANSPARENT); arc.setStrokeWidth(7); arc.getStyleClass().add("battery-ring-high"); arc.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+        Circle track = new Circle(42, 42, 35); track.getStyleClass().add("battery-ring-track"); track.setFill(Color.TRANSPARENT); track.setStrokeWidth(7);
+        Arc arc = new Arc(42, 42, 35, 35, 90, 0); arc.setType(ArcType.OPEN); arc.setFill(Color.TRANSPARENT); arc.setStrokeWidth(7); arc.getStyleClass().add("battery-ring-high"); arc.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
         Label pctLabel = new Label("--");
         pctLabel.setAccessibleText("Battery percentage");
         pctLabel.setAccessibleHelp("Shows the real Windows battery reading; unknown is shown as dashes.");
         pctLabel.getStyleClass().add("status-pct"); pctLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: bold;");
-        StackPane arcStack = new StackPane(track, arc, pctLabel);
-        ringPane.getChildren().add(arcStack);
+        StackPane labelBox = new StackPane(pctLabel);
+        labelBox.setPrefSize(84, 84); labelBox.setMinSize(84, 84); labelBox.setMaxSize(84, 84);
+        ringPane.getChildren().addAll(track, arc, labelBox);
 
         VBox stats = new VBox(4);
         stats.setAlignment(Pos.CENTER_LEFT);
