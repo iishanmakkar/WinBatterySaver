@@ -18,6 +18,25 @@ if ($Pfx) {
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Pfx)
     & $signtool sign /fd SHA256 /td SHA256 /tr 'http://timestamp.digicert.com' /f $Pfx $Path
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit $LASTEXITCODE on $Path" }
+    if ([IO.Path]::GetExtension($Path) -ieq '.msi') {
+        # MSI signatures are not PE security-directory blobs. signtool verify
+        # exits 1 for an untrusted self-signed root even when the signature is
+        # intact, but still prints the signer thumbprint and timestamp proof.
+        # stdout only: redirecting stderr would make PowerShell throw on the
+        # expected untrusted-root message under ErrorActionPreference=Stop.
+        $verifyOut = (& $signtool verify /v $Path | Out-String)
+        $m = [regex]::Match($verifyOut, 'SHA1 hash:\s*([0-9A-Fa-f]{2}(?:\s*[0-9A-Fa-f]{2})*)')
+        if (-not $m.Success) { throw "No signer thumbprint reported for $Path" }
+        $sigThumb = ($m.Groups[1].Value -replace '\s', '').ToUpperInvariant()
+        if ($sigThumb -ne $cert.Thumbprint.ToUpperInvariant()) {
+            throw "Signature thumbprint mismatch on $Path ($sigThumb)"
+        }
+        if ($verifyOut -notmatch 'The signature is timestamped') {
+            throw "No timestamp found on $Path"
+        }
+        Write-Output "SIGNED $Path"
+        exit 0
+    }
     # Server Core has no Get-AuthenticodeSignature cmdlet (no PKI provider).
     # Verify the signature blob with pure .NET instead. On Windows PowerShell
     # 5.1 SignedCms lives in System.Security; on .NET-based PowerShell it is in
