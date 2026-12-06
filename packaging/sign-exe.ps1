@@ -12,6 +12,9 @@ if ($Pfx) {
     $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -match 'x64' } | Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
     if (-not $signtool) { throw "signtool.exe not found under Windows Kits\10\bin - install the Windows SDK" }
+    # jpackage marks the app-image launcher read-only - clear it or signing is denied.
+    $attr = Get-Item -LiteralPath $Path
+    if ($attr.IsReadOnly) { $attr.IsReadOnly = $false }
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Pfx)
     & $signtool sign /fd SHA256 /td SHA256 /tr 'http://timestamp.digicert.com' /f $Pfx $Path
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit $LASTEXITCODE on $Path" }
