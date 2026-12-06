@@ -4,6 +4,7 @@ param([Parameter(Mandatory=$true)][string]$Thumbprint,
       [Parameter(Mandatory=$true)][string]$Path)
 
 $ErrorActionPreference = 'Stop'
+Import-Module Certificate -ErrorAction SilentlyContinue
 $sig = Get-AuthenticodeSignature -FilePath $Path
 if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Thumbprint -eq $Thumbprint -and $sig.TimeStamperCertificate) {
     Write-Output "AlreadySigned"

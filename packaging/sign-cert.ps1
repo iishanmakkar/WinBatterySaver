@@ -1,6 +1,9 @@
 # Creates (once) or reuses the free WBS code-signing cert in CurrentUser\My.
 # A persistent cert keeps the publisher identity stable across releases.
 $ErrorActionPreference = "Stop"
+# Windows runners do not always auto-load the PKI module (no Cert: drive).
+Import-Module Certificate -ErrorAction SilentlyContinue
+if (-not (Test-Path Cert:\CurrentUser\My)) { throw "Cert: drive unavailable - cannot create the code-signing certificate" }
 $subject = "CN=Windows Battery Saver, O=WBS Open Source, C=IN"
 
 $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('My','CurrentUser')

@@ -21,6 +21,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Import-Module Certificate -ErrorAction SilentlyContinue
 
 # locate signtool (Windows SDK) - fail clearly instead of trusting PATH
 $signtool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
