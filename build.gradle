@@ -129,7 +129,10 @@ task jpackageAppImage(type: Exec) {
         // Only the modules the app actually needs (jdeps on the fat jar) instead
         // of jpackage's default of linking the entire JDK into every artifact.
         // jdk.crypto.ec provides SunEC: without it HTTPS (the update check) fails in packaged builds.
-        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.prefs,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.unsupported',
+        // jdk.accessibility: AWT loads AccessBridge when assistive technologies are enabled -
+        // without it SystemTray.isSupported() throws and the app cannot start.
+        // jdk.charsets: legacy/console encodings for child-process output.
+        '--add-modules', 'java.base,java.desktop,java.logging,java.net.http,java.prefs,jdk.accessibility,jdk.charsets,jdk.crypto.ec,jdk.jfr,jdk.management,jdk.unsupported',
         '--jlink-options', '--strip-debug --no-man-pages --no-header-files --compress=2',
         '--java-options', '--enable-native-access=ALL-UNNAMED',
         // No --win-console: this is a silent tray app; that flag builds a

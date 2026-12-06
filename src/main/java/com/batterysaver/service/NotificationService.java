@@ -24,7 +24,10 @@ public class NotificationService {
                 tray = null;
                 icon = null;
             }
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // Throwable: AWT init throws Errors (AWTError, NoClassDefFoundError
+            // for assistive technologies) when the runtime image lacks a module.
+            // A missing tray must degrade, never kill app startup.
             tray = null;
             icon = null;
         }
