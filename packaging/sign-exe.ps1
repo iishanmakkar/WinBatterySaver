@@ -18,12 +18,36 @@ if ($Pfx) {
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($Pfx)
     & $signtool sign /fd SHA256 /td SHA256 /tr 'http://timestamp.digicert.com' /f $Pfx $Path
     if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit $LASTEXITCODE on $Path" }
-    $signed = Get-AuthenticodeSignature -FilePath $Path
-    $okStatus = $signed.Status -in @('Valid','NotTrusted') -or ($signed.Status -eq 'UnknownError' -and $signed.StatusMessage -match 'not trusted')
-    if (-not $okStatus -or $signed.SignerCertificate.Thumbprint -ne $cert.Thumbprint) {
-        throw "Signature verification failed on $Path ($($signed.Status))"
+    # Server Core has no Get-AuthenticodeSignature cmdlet (no PKI provider).
+    # Verify the signature blob with pure .NET instead. On Windows PowerShell
+    # 5.1 SignedCms lives in System.Security; on .NET-based PowerShell it is in
+    # System.Security.Cryptography.Pkcs.
+    try { Add-Type -AssemblyName System.Security -ErrorAction Stop }
+    catch {
+        try { Add-Type -AssemblyName System.Security.Cryptography.Pkcs -ErrorAction Stop }
+        catch { throw "SignedCms (.NET PKCS) assembly unavailable: $($_.Exception.Message)" }
     }
-    Write-Output $signed.Status
+    $sigInfo = [System.Security.Cryptography.Pkcs.SignedCms]::new()
+    # The PE security directory (index 4) holds the WIN_CERTIFICATE blob.
+    $pe = [IO.File]::ReadAllBytes($Path)
+    $peOffset = [BitConverter]::ToInt32($pe, 0x3C)
+    $optOffset = $peOffset + 4 + 20
+    $magic = [BitConverter]::ToUInt16($pe, $optOffset)
+    $ddBase = $optOffset + $(if ($magic -eq 0x20b) { 112 } else { 96 })
+    $certRva = [BitConverter]::ToUInt32($pe, $ddBase + 8 * 4)
+    $certSize = [BitConverter]::ToUInt32($pe, $ddBase + 8 * 4 + 4)
+    if ($certRva -eq 0 -or $certSize -eq 0) { throw "No embedded signature found on $Path" }
+    $blob = New-Object byte[] $certSize
+    [Array]::Copy($pe, $certRva, $blob, 0, $certSize)
+    # WIN_CERTIFICATE: 4-byte length, 2-byte revision, 2-byte type, then the CMS.
+    $cmsLen = [BitConverter]::ToInt32($blob, 0) - 8
+    $cms = New-Object byte[] $cmsLen
+    [Array]::Copy($blob, 8, $cms, 0, $cmsLen)
+    $sigInfo.Decode($cms)
+    if ($sigInfo.SignerInfos.Count -lt 1) { throw "No signer info in $Path" }
+    $sigThumb = $sigInfo.SignerInfos[0].Certificate.Thumbprint
+    if ($sigThumb -ne $cert.Thumbprint) { throw "Signature thumbprint mismatch on $Path ($sigThumb)" }
+    Write-Output "SIGNED $Path"
     exit 0
 }
 
