@@ -5,7 +5,7 @@ plugins {
 }
 
 group = 'com.batterysaver'
-version = '1.0.3'
+version = '1.0.4'
 // Immutable: changing this breaks upgrades between releases. Shared by the EXE
 // and MSI installers so one can never drift from the other.
 ext.upgradeUuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
