@@ -173,6 +173,13 @@ task makeSelfSignedCert {
         boolean reused = text.contains("CERT_REUSED=1")
         file("build").mkdirs()
         file("build/cert_thumbprint.txt").text = thumb
+        def pfx = text =~ /CERT_PFX=(.+)/
+        if (pfx.find()) {
+            // Headless runner: no Cert: store, so sign from the exported PFX.
+            file("build/cert_pfx_path.txt").text = pfx.group(1).trim()
+        } else {
+            file("build/cert_pfx_path.txt").delete()
+        }
         logger.lifecycle (reused ? "🔑 Reused existing code-signing cert" : "🔑 Created NEW code-signing cert (will be reused by future builds)") + ": ${thumb}"
     }
 }
@@ -180,10 +187,16 @@ task makeSelfSignedCert {
 // Sign the app-image launcher (jpackage marks it read-only; script clears that).
 def signArtifact = { File target ->
     def pfx = project.findProperty('signPfx')
-    def args = pfx
-        ? ['-File', file('packaging/sign-trusted.ps1').absolutePath, '-Pfx', pfx.toString(),
-           '-PasswordEnv', (project.findProperty('signPfxPassEnv') ?: 'WBS_SIGN_PFX_PASS').toString()]
-        : ['-File', file('packaging/sign-exe.ps1').absolutePath, '-Thumbprint', file('build/cert_thumbprint.txt').text.trim()]
+    def selfSignPfx = file('build/cert_pfx_path.txt')
+    def args
+    if (pfx) {
+        args = ['-File', file('packaging/sign-trusted.ps1').absolutePath, '-Pfx', pfx.toString(),
+                '-PasswordEnv', (project.findProperty('signPfxPassEnv') ?: 'WBS_SIGN_PFX_PASS').toString()]
+    } else if (selfSignPfx.exists()) {
+        args = ['-File', file('packaging/sign-exe.ps1').absolutePath, '-Pfx', selfSignPfx.text.trim()]
+    } else {
+        args = ['-File', file('packaging/sign-exe.ps1').absolutePath, '-Thumbprint', file('build/cert_thumbprint.txt').text.trim()]
+    }
     def proc = new ProcessBuilder(['powershell.exe', '-NoProfile', '-ExecutionPolicy', 'Bypass'] + args + ['-Path', target.absolutePath])
         .redirectErrorStream(true).start()
     def output = proc.inputStream.text
